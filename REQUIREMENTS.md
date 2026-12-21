@@ -23,7 +23,7 @@ Checked against all four pages of the assignment brief. “Verified” means exe
 | README for all three apps | Verified | `README.md` contains clone, install, environment, run, and build steps. |
 | Secrets out of repository | Verified | `.env` files and SQLite data ignored; only examples tracked. |
 | Seed at least five across India/Gulf/Europe/US | Verified | Fresh seed has seven engineers in IN, AE, DE, IT, and US. |
-| Public GitHub repository | Verified | Four commits published to `master` at https://github.com/rohit1121996/Rota-Planner-assignments; remote HEAD matches local commit `8664f2d`. |
+| Public GitHub repository | Verified | Normal commit history published to `master` at https://github.com/rohit1121996/Rota-Planner-assignments. |
 | Hosted web and API URLs, usable end to end | Pending | Render Blueprint is prepared; deployment and HTTPS checks remain. |
 | Public mobile APK or Expo link to hosted API | Pending | `eas.json` is prepared; Expo project/account and hosted API URL needed. |
 | Keep services running for 14 days | Pending | Starts after public deployment. Free Render Postgres expires after 30 days. |
