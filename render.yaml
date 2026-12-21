@@ -1,0 +1,43 @@
+services:
+  - type: web
+    name: rota-planner-api
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./apps/api/Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        fromDatabase:
+          name: rota-planner-db
+          property: connectionString
+      - key: SEED_LEAD_EMAIL
+        value: lead@example.com
+      - key: SEED_LEAD_PASSWORD
+        sync: false
+      - key: WEB_ORIGIN
+        sync: false
+
+  - type: web
+    name: rota-planner-web
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: npm ci --include=dev --no-audit --no-fund && npm run build -w @rota/web
+    startCommand: npm run start -w @rota/web -- -p $PORT
+    envVars:
+      - key: NODE_VERSION
+        value: 22.16.0
+      - key: NODE_ENV
+        value: production
+      - key: API_URL
+        sync: false
+
+databases:
+  - name: rota-planner-db
+    plan: free
+    region: singapore
+    ipAllowList: []

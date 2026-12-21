@@ -20,7 +20,7 @@ cp apps/web/.env.example apps/web/.env.local
 cp apps/mobile/.env.example apps/mobile/.env
 ```
 
-Set `SEED_LEAD_PASSWORD` in `.env` to a password of at least 12 characters. The seed creates a lead and six engineers across India, the UAE, Germany, Italy, and the US. For this local demo, all seed accounts use that password. New engineers can be given individual passwords in the web app.
+Set `SEED_LEAD_PASSWORD` in `.env` to a password of at least 12 characters. The seed creates a lead and seven engineers across India, the UAE, Germany, Italy, and the US. For this local demo, all seed accounts use that password. New engineers can be given individual passwords in the web app.
 
 In three terminals, from the repo root:
 
@@ -43,13 +43,13 @@ npm run build -w @rota/web
 cd apps/mobile && npx expo export --platform android
 ```
 
-The SQLite file defaults to `apps/api/data/rota.sqlite`. It is ignored by Git and survives an API restart. Delete it only when you intentionally want to reset the demo data.
+The SQLite file defaults to `apps/api/data/rota.sqlite`. It is ignored by Git and survives an API restart. Delete it only when you intentionally want to reset the demo data. Setting `DATABASE_URL` switches the API to Postgres for durable hosted storage.
 
 ## Deployment checklist
 
-1. Put the API on a Bun-capable HTTPS host with a persistent disk mounted for `DATABASE_PATH`. Set `NODE_ENV=production`, `SEED_LEAD_PASSWORD`, `SEED_LEAD_EMAIL`, `WEB_ORIGIN`, and `PORT` as the host requires. Confirm `/health` is public.
-2. Deploy `apps/web` as the Next.js project. Set `API_URL` to the public API origin; the web app proxies `/api/*` so its session cookie is first party. Set API `WEB_ORIGIN` to the web URL exactly.
-3. Set `EXPO_PUBLIC_API_URL` to the same public API origin, make an Expo/EAS Android build or publish a shareable Expo link, and test sign-in on a device.
+1. The root [`render.yaml`](render.yaml) defines free Render web/API services and a free Postgres database. Link this public repository to Render as a Blueprint. At creation, set `SEED_LEAD_PASSWORD` (at least 12 characters), `WEB_ORIGIN` (the exact HTTPS web URL), and `API_URL` (the exact HTTPS API origin). Render's free database expires after 30 days; its free web services can sleep after inactivity.
+2. Confirm the API `/health` URL is public and the web app signs in through its `/api/*` proxy. The proxy makes the web session cookie first party. If Render assigned a different service slug from the expected name, update `WEB_ORIGIN` and `API_URL` in the Render dashboard and redeploy.
+3. Set `EXPO_PUBLIC_API_URL` in `apps/mobile/.env` to the public API origin, then use `npx eas-cli build --platform android --profile preview` from `apps/mobile`. [`eas.json`](apps/mobile/eas.json) requests an APK. An Expo account and project linkage are required. Test sign-in on a device before sharing the build.
 4. Supply public web/API/mobile URLs, public repo, test credentials, and the actual first-15-minute recording link in the submission. Keep services running at least 14 days.
 
 The brief's assumptions and remaining work are tracked in [ASSUMPTIONS.md](ASSUMPTIONS.md). The staged plan is in [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md).
