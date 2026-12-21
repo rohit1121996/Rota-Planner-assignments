@@ -12,8 +12,8 @@ A Bun/Hono/tRPC API, Next.js lead dashboard, and Expo engineer app in one npm wo
 ## Run locally
 
 ```sh
-git clone <repo-url>
-cd <repo-directory>
+git clone https://github.com/rohit1121996/Rota-Planner-assignments.git
+cd Rota-Planner-assignments
 npm install
 cp .env.example .env
 cp apps/web/.env.example apps/web/.env.local
