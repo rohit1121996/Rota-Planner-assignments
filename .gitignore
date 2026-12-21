@@ -1,0 +1,11 @@
+node_modules/
+.next/
+.expo/
+dist/
+*.tsbuildinfo
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+.env
+.env.local
+apps/api/data/

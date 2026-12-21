@@ -1,0 +1,20 @@
+{
+  "name": "rota-planner",
+  "private": true,
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev:api": "bun --watch apps/api/src/index.ts",
+    "dev:web": "npm run dev -w @rota/web",
+    "dev:mobile": "npm run start -w @rota/mobile",
+    "test": "bun test apps/api/test",
+    "typecheck": "npm run typecheck -w @rota/api && npm run typecheck -w @rota/web && npm run typecheck -w @rota/mobile"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.0",
+    "bun": "^1.5.0",
+    "typescript": "^5.9.3"
+  }
+}
