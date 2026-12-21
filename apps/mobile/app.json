@@ -1,0 +1,15 @@
+{
+  "expo": {
+    "name": "Rota",
+    "slug": "rota-engineer",
+    "scheme": "rota",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "android": {
+      "package": "com.rotaplanner.engineer",
+      "adaptiveIcon": { "backgroundColor": "#173d37" }
+    },
+    "plugins": ["expo-secure-store"]
+  }
+}
