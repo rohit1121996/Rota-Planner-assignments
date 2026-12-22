@@ -115,6 +115,71 @@ function errorMessage(e: unknown) {
   return e instanceof Error ? e.message : 'Operation failed';
 }
 
+async function resolveSwapRequest(
+  id: string,
+  accept: boolean,
+  actor: User,
+  mode: 'peer' | 'lead',
+  reason: string | null,
+) {
+  const row = (await db.query('SELECT * FROM swaps WHERE id = ?').get(id)) as {
+    shift_id: string;
+    from_user_id: string;
+    to_user_id: string;
+    status: string;
+  } | null;
+  if (!row) throw new TRPCError({ code: 'NOT_FOUND' });
+  if (mode === 'peer' && row.to_user_id !== actor.id)
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'Only the recipient can decide this request' });
+  if (mode === 'lead' && actor.role !== 'lead')
+    throw new TRPCError({ code: 'FORBIDDEN' });
+  if (row.status !== 'pending')
+    throw new TRPCError({ code: 'CONFLICT', message: 'Already resolved' });
+
+  let eligibility: Awaited<ReturnType<typeof holidaysFor>> | null = null;
+  let swapMonth = '';
+  if (accept) {
+    const { month, starts_at } = await requireShift(row.shift_id);
+    if (new Date(starts_at).getTime() <= Date.now())
+      throw new TRPCError({ code: 'BAD_REQUEST', message: 'Past shifts cannot be accepted' });
+    swapMonth = month;
+    const rota = (await getRota(month))!;
+    const members = (await users()).filter((u) => u.role === 'engineer' && u.active);
+    eligibility = await holidaysFor(members, month);
+    try {
+      previewHandover(row.shift_id, row.to_user_id, rota.shifts, members, eligibility.sets);
+    } catch (error) {
+      throw new TRPCError({ code: 'BAD_REQUEST', message: errorMessage(error) });
+    }
+  }
+
+  await db.transaction(async () => {
+    const current = (await db.query('SELECT status FROM swaps WHERE id = ?').get(id)) as { status: string };
+    const shift = (await db.query('SELECT member_id FROM shifts WHERE id = ?').get(row.shift_id)) as { member_id: string };
+    if (current.status !== 'pending' || shift.member_id !== row.from_user_id)
+      throw new TRPCError({ code: 'CONFLICT', message: 'Swap changed; refresh and retry' });
+    if (accept && eligibility) {
+      previewHandover(
+        row.shift_id,
+        row.to_user_id,
+        (await getRota(swapMonth))!.shifts,
+        (await users()).filter((u) => u.role === 'engineer' && u.active),
+        eligibility.sets,
+      );
+      const fromName = (await getUser(row.from_user_id))?.name ?? 'engineer';
+      const toName = (await getUser(row.to_user_id))?.name ?? 'engineer';
+      const assignmentReason = mode === 'lead'
+        ? `Lead override by ${actor.name}: ${reason}. Handover from ${fromName} to ${toName}.`
+        : `Accepted handover from ${fromName} to ${toName}.`;
+      await db.query('UPDATE shifts SET member_id = ?, reason = ? WHERE id = ?')
+        .run(row.to_user_id, assignmentReason, row.shift_id);
+    }
+    await db.query('UPDATE swaps SET status = ?, resolved_at = ?, resolution_actor_id = ?, resolution_mode = ?, resolution_reason = ? WHERE id = ?')
+      .run(accept ? 'accepted' : 'declined', new Date().toISOString(), actor.id, mode, reason, id);
+  });
+  return { status: accept ? ('accepted' as const) : ('declined' as const) };
+}
+
 export const appRouter = t.router({
   auth: t.router({
     me: protectedProcedure.query(({ ctx }) => publicUser(ctx.user)),
@@ -345,7 +410,7 @@ export const appRouter = t.router({
         }
         const id = crypto.randomUUID();
         await db
-          .query("INSERT INTO swaps VALUES (?, ?, ?, ?, 'pending', ?, NULL)")
+          .query("INSERT INTO swaps (id, shift_id, from_user_id, to_user_id, status, created_at, resolved_at) VALUES (?, ?, ?, ?, 'pending', ?, NULL)")
           .run(
             id,
             input.shiftId,
@@ -356,11 +421,29 @@ export const appRouter = t.router({
         return { id, status: 'pending' as const };
       }),
     list: protectedProcedure.query(async ({ ctx }) => {
+      type SwapListRow = {
+        id: string;
+        shift_id: string;
+        from_user_id: string;
+        from_name: string;
+        to_user_id: string;
+        to_name: string;
+        status: string;
+        month: string;
+        starts_at: string;
+        ends_at: string;
+        created_at: string;
+        resolved_at: string | null;
+        resolution_actor_id: string | null;
+        resolution_actor_name: string | null;
+        resolution_mode: string | null;
+        resolution_reason: string | null;
+      };
       const rows = (await db
         .query(
-          'SELECT swaps.*, shifts.starts_at, shifts.ends_at, rotas.month, sender.name AS from_name, recipient.name AS to_name FROM swaps JOIN shifts ON shifts.id = swaps.shift_id JOIN rotas ON rotas.id = shifts.rota_id JOIN users sender ON sender.id = swaps.from_user_id JOIN users recipient ON recipient.id = swaps.to_user_id ORDER BY swaps.created_at DESC',
+          'SELECT swaps.*, shifts.starts_at, shifts.ends_at, rotas.month, sender.name AS from_name, recipient.name AS to_name, resolver.name AS resolution_actor_name FROM swaps JOIN shifts ON shifts.id = swaps.shift_id JOIN rotas ON rotas.id = shifts.rota_id JOIN users sender ON sender.id = swaps.from_user_id JOIN users recipient ON recipient.id = swaps.to_user_id LEFT JOIN users resolver ON resolver.id = swaps.resolution_actor_id ORDER BY swaps.created_at DESC',
         )
-        .all()) as Record<string, string>[];
+        .all()) as SwapListRow[];
       return rows
         .filter(
           (r) =>
@@ -381,96 +464,18 @@ export const appRouter = t.router({
           endsAt: r.ends_at,
           createdAt: r.created_at,
           resolvedAt: r.resolved_at,
+          resolutionActorId: r.resolution_actor_id,
+          resolutionActorName: r.resolution_actor_name,
+          resolutionMode: r.resolution_mode,
+          resolutionReason: r.resolution_reason,
         }));
     }),
     respond: protectedProcedure
       .input(z.object({ id: z.string().uuid(), accept: z.boolean() }))
-      .mutation(async ({ ctx, input }) => {
-        const row = (await db
-          .query('SELECT * FROM swaps WHERE id = ?')
-          .get(input.id)) as {
-          id: string;
-          shift_id: string;
-          from_user_id: string;
-          to_user_id: string;
-          status: string;
-        } | null;
-        if (!row) throw new TRPCError({ code: 'NOT_FOUND' });
-        if (row.to_user_id !== ctx.user.id)
-          throw new TRPCError({ code: 'FORBIDDEN' });
-        if (row.status !== 'pending')
-          throw new TRPCError({
-            code: 'CONFLICT',
-            message: 'Already resolved',
-          });
-        let eligibility: Awaited<ReturnType<typeof holidaysFor>> | null = null;
-        let swapMonth = '';
-        if (input.accept) {
-          const { month, starts_at } = await requireShift(row.shift_id);
-          if (new Date(starts_at).getTime() <= Date.now())
-            throw new TRPCError({
-              code: 'BAD_REQUEST',
-              message: 'Past shifts cannot be accepted',
-            });
-          swapMonth = month;
-          const rota = (await getRota(month))!;
-          const members = (await users()).filter((u) => u.role === 'engineer' && u.active);
-          eligibility = await holidaysFor(members, month);
-          try {
-            previewHandover(
-              row.shift_id,
-              row.to_user_id,
-              rota.shifts,
-              members,
-              eligibility.sets,
-            );
-          } catch (e) {
-            throw new TRPCError({
-              code: 'BAD_REQUEST',
-              message: errorMessage(e),
-            });
-          }
-        }
-        await db.transaction(async () => {
-          const current = (await db
-            .query('SELECT status FROM swaps WHERE id = ?')
-            .get(input.id)) as { status: string };
-          const shift = (await db
-            .query('SELECT member_id FROM shifts WHERE id = ?')
-            .get(row.shift_id)) as { member_id: string };
-          if (
-            current.status !== 'pending' ||
-            shift.member_id !== row.from_user_id
-          )
-            throw new Error('Swap changed; refresh and retry');
-          if (input.accept && eligibility)
-            previewHandover(
-              row.shift_id,
-              row.to_user_id,
-              (await getRota(swapMonth))!.shifts,
-              (await users()).filter((u) => u.role === 'engineer' && u.active),
-              eligibility.sets,
-            );
-          if (input.accept)
-            await db
-              .query('UPDATE shifts SET member_id = ?, reason = ? WHERE id = ?')
-              .run(
-                row.to_user_id,
-                `Accepted handover from ${(await getUser(row.from_user_id))?.name} to ${ctx.user.name}.`,
-                row.shift_id,
-              );
-          await db
-            .query('UPDATE swaps SET status = ?, resolved_at = ? WHERE id = ?')
-            .run(
-              input.accept ? 'accepted' : 'declined',
-              new Date().toISOString(),
-              input.id,
-            );
-        });
-        return {
-          status: input.accept ? ('accepted' as const) : ('declined' as const),
-        };
-      }),
+      .mutation(({ ctx, input }) => resolveSwapRequest(input.id, input.accept, ctx.user, 'peer', null)),
+    leadOverride: leadProcedure
+      .input(z.object({ id: z.string().uuid(), accept: z.boolean(), reason: z.string().trim().min(5).max(500) }))
+      .mutation(({ ctx, input }) => resolveSwapRequest(input.id, input.accept, ctx.user, 'lead', input.reason)),
   }),
 });
 export type AppRouter = typeof appRouter;

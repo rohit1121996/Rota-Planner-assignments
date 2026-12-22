@@ -41,8 +41,6 @@ app.post('/auth/login', async (c) => {
     !(await Bun.password.verify(body.password, user.passwordHash))
   )
     return c.json({ error: 'Invalid email or password' }, 401);
-  if (user.role !== 'lead')
-    return c.json({ error: 'Use the mobile app for engineer access' }, 403);
   const token = await newSession(user.id);
   c.header(
     'Set-Cookie',

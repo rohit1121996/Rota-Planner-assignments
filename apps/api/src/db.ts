@@ -12,7 +12,8 @@ const schema = `
   starts_at TEXT NOT NULL, ends_at TEXT NOT NULL, member_id TEXT REFERENCES users(id), reason TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS swaps (id TEXT PRIMARY KEY, shift_id TEXT NOT NULL REFERENCES shifts(id), from_user_id TEXT NOT NULL REFERENCES users(id),
   to_user_id TEXT NOT NULL REFERENCES users(id), status TEXT NOT NULL CHECK(status IN ('pending','accepted','declined')),
-  created_at TEXT NOT NULL, resolved_at TEXT);
+  created_at TEXT NOT NULL, resolved_at TEXT, resolution_actor_id TEXT REFERENCES users(id),
+  resolution_mode TEXT, resolution_reason TEXT);
  CREATE UNIQUE INDEX IF NOT EXISTS one_pending_swap_per_shift ON swaps(shift_id) WHERE status = 'pending';
  CREATE TABLE IF NOT EXISTS holiday_cache (country TEXT NOT NULL, year INTEGER NOT NULL, data TEXT NOT NULL,
   fetched_at BIGINT NOT NULL, PRIMARY KEY(country, year));
@@ -23,11 +24,25 @@ export async function initDb() {
   await db.exec(schema);
   if (process.env.DATABASE_URL) {
     await db.exec('ALTER TABLE users ADD COLUMN IF NOT EXISTS active INTEGER NOT NULL DEFAULT 1;');
+    await db.exec('ALTER TABLE swaps ADD COLUMN IF NOT EXISTS resolution_actor_id TEXT REFERENCES users(id);');
+    await db.exec('ALTER TABLE swaps ADD COLUMN IF NOT EXISTS resolution_mode TEXT;');
+    await db.exec('ALTER TABLE swaps ADD COLUMN IF NOT EXISTS resolution_reason TEXT;');
   } else {
     const columns = (await db.query('PRAGMA table_info(users)').all()) as { name: string }[];
     if (!columns.some((column) => column.name === 'active'))
       await db.exec('ALTER TABLE users ADD COLUMN active INTEGER NOT NULL DEFAULT 1;');
+    const swapColumns = (await db.query('PRAGMA table_info(swaps)').all()) as { name: string }[];
+    for (const [name, definition] of [
+      ['resolution_actor_id', 'TEXT REFERENCES users(id)'],
+      ['resolution_mode', 'TEXT'],
+      ['resolution_reason', 'TEXT'],
+    ]) {
+      if (!swapColumns.some((column) => column.name === name))
+        await db.exec(`ALTER TABLE swaps ADD COLUMN ${name} ${definition};`);
+    }
   }
+  // Earlier releases allowed only the recipient to resolve a request.
+  await db.query("UPDATE swaps SET resolution_actor_id = to_user_id, resolution_mode = 'peer' WHERE status IN ('accepted', 'declined') AND resolution_actor_id IS NULL").run();
 }
 
 export type User = Member & {

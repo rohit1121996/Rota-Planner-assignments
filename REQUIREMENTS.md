@@ -18,7 +18,7 @@ Checked against all four pages of the assignment brief. “Verified” means exe
 | Show rota in viewer and member local time | Verified | Web table shows both; mobile renders shifts and team rota in engineer time zone. |
 | Show per-person load and assignment reasons | Verified | Web fairness table and each shift's score/reason render. |
 | Preview swap effect on fairness and coverage | Verified | Mobile preview showed before/after weighted load and open slots. |
-| Swap only after recipient accepts | Verified | UI test signed in as requester and recipient; owner changed only on acceptance. API test repeated this. |
+| Swap only after recipient accepts | Intentional exception | Recipient acceptance works on web/mobile and is tested. The user additionally requested a lead override with a required audit reason; this can accept or decline on the recipient's behalf and is a deviation from the brief. |
 | Persistence across API restart | Verified for SQLite | Rota and accepted handover survived a Bun process restart. Postgres deployment verification remains. |
 | README for all three apps | Verified | `README.md` contains clone, install, environment, run, and build steps. |
 | Secrets out of repository | Verified | `.env` files and SQLite data ignored; only examples tracked. |

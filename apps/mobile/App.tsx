@@ -875,6 +875,15 @@ export default function App() {
                       <Text style={styles.sub}>
                         {s.fromName} → {s.toName}
                       </Text>
+                      {s.resolutionMode && (
+                        <Text style={styles.sub}>
+                          {s.resolutionMode === "lead" ? "Lead override" : "Peer decision"}
+                          {s.resolutionActorName ? ` by ${s.resolutionActorName}` : ""}
+                        </Text>
+                      )}
+                      {!!s.resolutionReason && (
+                        <Text style={styles.sub}>Reason: {s.resolutionReason}</Text>
+                      )}
                     </View>
                     <Text
                       style={[

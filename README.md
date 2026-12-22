@@ -1,6 +1,6 @@
 # Rota planner
 
-A Bun/Hono/tRPC API, Next.js lead dashboard, and Expo engineer app in one npm workspace. The scheduler and swap rules live in the API. Web and mobile use the same `AppRouter` type from `@rota/shared`.
+A Bun/Hono/tRPC API, Next.js lead and engineer portal, and Expo engineer app in one npm workspace. The scheduler and swap rules live in the API. Web and mobile use the same `AppRouter` type from `@rota/shared`.
 
 ## Requirements
 
@@ -31,6 +31,8 @@ npm run dev:mobile
 ```
 
 Open `http://localhost:3000` and sign in as `lead@example.com` with your configured password. Select a month, set coverage, and generate. The API health route is `http://localhost:3001/health` and tRPC is under `/trpc`.
+
+Engineers can also sign in on the web with their own account to accept or decline incoming requests in Swaps & Audit. A lead can resolve a pending request there with a required override reason; the actor and reason remain in the audit log. This lead exception to the assignment's recipient-only rule was explicitly requested and is documented in [ASSUMPTIONS.md](ASSUMPTIONS.md).
 
 On a physical phone, change `apps/mobile/.env` to `EXPO_PUBLIC_API_URL=http://<your-computer-LAN-IP>:3001` and ensure the phone can reach the API. Sign in as `riya@example.com` (or another seeded engineer) with the same seed password. Expo reads this variable at bundle time; restart Metro after changing it.
 

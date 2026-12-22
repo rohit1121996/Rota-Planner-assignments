@@ -121,6 +121,7 @@ a { color: inherit; text-decoration: none; }
 
 .field input,
 .field select,
+.field textarea,
 .input-sm {
   height: 36px;
   border: 1px solid var(--border-strong);
@@ -135,11 +136,14 @@ a { color: inherit; text-decoration: none; }
 
 .field input:focus,
 .field select:focus,
+.field textarea:focus,
 .input-sm:focus {
   outline: none;
   border-color: var(--ink-primary);
   box-shadow: 0 0 0 2px rgba(24, 24, 27, 0.08);
 }
+
+.field textarea { height: auto; min-height: 80px; padding: 8px 10px; resize: vertical; }
 
 .password-wrap {
   position: relative;

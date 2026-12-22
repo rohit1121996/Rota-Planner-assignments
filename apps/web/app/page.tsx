@@ -192,6 +192,9 @@ export default function Home() {
   const [swapRecipientId, setSwapRecipientId] = useState('');
   const [swapPreview, setSwapPreview] = useState<SwapPreview | null>(null);
   const [swapPreviewError, setSwapPreviewError] = useState('');
+  const [overrideSwap, setOverrideSwap] = useState<Swap | null>(null);
+  const [overrideAccept, setOverrideAccept] = useState(true);
+  const [overrideReason, setOverrideReason] = useState('');
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -428,6 +431,31 @@ export default function Home() {
     }
   }
 
+  function openLeadDecision(swap: Swap, accept: boolean) {
+    setOverrideSwap(swap);
+    setOverrideAccept(accept);
+    setOverrideReason('');
+    setError('');
+  }
+
+  async function submitLeadDecision(e: React.FormEvent) {
+    e.preventDefault();
+    if (!overrideSwap || !overrideReason.trim()) return;
+    setBusy(true);
+    setError('');
+    try {
+      await api.swaps.leadOverride.mutate({ id: overrideSwap.id, accept: overrideAccept, reason: overrideReason.trim() });
+      setOverrideSwap(null);
+      setDrawerSwap(null);
+      await refresh(month);
+      setNotice(overrideAccept ? 'Lead override accepted the handover and updated the rota.' : 'Lead override declined the request.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not resolve swap');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   function exportRota(format: 'csv' | 'json') {
     if (!roster) return;
     const byId = new Map(members.map((m) => [m.id, m]));
@@ -457,11 +485,12 @@ export default function Home() {
   }
 
   function exportSwapAudit() {
-    const rows = [['id', 'requestedAt', 'resolvedAt', 'from', 'to', 'shiftStart', 'shiftEnd', 'status'].join(',')];
+    const rows = [['id', 'requestedAt', 'resolvedAt', 'from', 'to', 'shiftStart', 'shiftEnd', 'status', 'decisionMode', 'decisionActor', 'decisionReason'].join(',')];
     for (const swap of swaps) {
       rows.push([
         swap.id, swap.createdAt, swap.resolvedAt, swap.fromName, swap.toName,
-        swap.startsAt, swap.endsAt, swap.status,
+        swap.startsAt, swap.endsAt, swap.status, swap.resolutionMode,
+        swap.resolutionActorName, swap.resolutionReason,
       ].map(csvCell).join(','));
     }
     const url = URL.createObjectURL(new Blob([rows.join('\n')], { type: 'text/csv' }));
@@ -488,11 +517,11 @@ export default function Home() {
         <div className="login-card">
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 14 }}>
             <span className="mark">R</span>
-            <p className="login-eyebrow">Lead Workspace · Web</p>
+            <p className="login-eyebrow">Lead and Engineer Workspace · Web</p>
           </div>
           <h1>Sign in to Rota</h1>
           <p className="login-sub">
-            Manage global support engineers, local public holidays, and monthly on-call rotas.
+            Plan monthly cover or respond to a peer swap request.
           </p>
           <form onSubmit={signIn}>
             <label className="field">
@@ -532,7 +561,7 @@ export default function Home() {
           </form>
           <div className="demo-box">
             <b>Seeded Workspace</b>
-            Sign in with your lead account. Engineers use the mobile app to view shifts and request handovers.
+            Leads manage coverage and can record an override. Engineers can accept or decline requests addressed to them here or in the mobile app.
           </div>
         </div>
       </main>
@@ -1219,7 +1248,7 @@ export default function Home() {
                 <div>
                   <h1>Swaps &amp; Audit Log</h1>
                   <p>
-                    Peer swaps commit only after target engineer acceptance; all swaps are logged with timestamps.
+                    The recipient can accept or decline. Leads can make a recorded override when necessary.
                   </p>
                 </div>
                 <button type="button" className="btn btn-secondary" disabled={swaps.length === 0} onClick={exportSwapAudit}>
@@ -1274,6 +1303,8 @@ export default function Home() {
                           {formatDateTime(s.startsAt, displayZone)} –{' '}
                           {formatTimeOnly(s.endsAt, displayZone)} ({displayZone})
                         </div>
+                        {s.status === 'pending' && isLead && <div className="muted" style={{ marginTop: 4 }}>Awaiting {s.toName} · lead override available</div>}
+                        {s.resolutionMode && <div className="muted" style={{ marginTop: 4 }}>Decided by {s.resolutionActorName || 'an earlier session'} ({s.resolutionMode === 'lead' ? 'lead override' : 'peer decision'})</div>}
                       </div>
                       <div className="header-actions">
                         <button
@@ -1303,6 +1334,12 @@ export default function Home() {
                             </button>
                           </>
                         )}
+                        {s.status === 'pending' && isLead && (
+                          <>
+                            <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={() => openLeadDecision(s, false)}>Lead Decline</button>
+                            <button type="button" className="btn btn-sm" disabled={busy} onClick={() => openLeadDecision(s, true)}>Lead Accept</button>
+                          </>
+                        )}
                       </div>
                     </div>
                   ))}
@@ -1324,6 +1361,7 @@ export default function Home() {
                         <th>To</th>
                         <th>Shift ({displayZone})</th>
                         <th>Status</th>
+                        <th>Decision</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -1347,6 +1385,7 @@ export default function Home() {
                               {s.status}
                             </span>
                           </td>
+                          <td>{s.resolutionMode ? `${s.resolutionActorName || 'Unknown'} · ${s.resolutionMode === 'lead' ? 'Lead override' : 'Peer'}` : s.status === 'pending' ? 'Awaiting decision' : 'Earlier record'}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -1651,9 +1690,17 @@ export default function Home() {
                   <span className="muted">Resolved</span>
                   <b>{formatDateTime(drawerSwap.resolvedAt, displayZone)}</b>
                 </div>}
+                {drawerSwap.resolutionMode && <div className="breakdown-row">
+                  <span className="muted">Decision by</span>
+                  <b>{drawerSwap.resolutionActorName || 'Unknown'} · {drawerSwap.resolutionMode === 'lead' ? 'Lead override' : 'Peer'}</b>
+                </div>}
+                {drawerSwap.resolutionReason && <div className="breakdown-row">
+                  <span className="muted">Reason</span>
+                  <b>{drawerSwap.resolutionReason}</b>
+                </div>}
               </div>
               <p className="muted" style={{ fontSize: 12, marginTop: 12 }}>
-                Ownership updates only after the target engineer accepts, and eligibility (holidays + 11h rest) is re-verified on acceptance.
+                Acceptance by the recipient or a lead override rechecks holidays and rest before ownership changes.
               </p>
             </div>
             {drawerSwap.status === 'pending' && drawerSwap.toUserId === me.id && (
@@ -1678,6 +1725,35 @@ export default function Home() {
                 </button>
               </div>
             )}
+            {drawerSwap.status === 'pending' && isLead && (
+              <div style={{ display: 'flex', gap: 8, paddingTop: 14, borderTop: '1px solid #e4e4e7' }}>
+                <button type="button" className="btn btn-secondary" style={{ flex: 1 }} onClick={() => openLeadDecision(drawerSwap, false)}>Lead Decline</button>
+                <button type="button" className="btn" style={{ flex: 1 }} onClick={() => openLeadDecision(drawerSwap, true)}>Lead Accept</button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {overrideSwap && (
+        <div className="overlay-backdrop center-modal" onClick={() => setOverrideSwap(null)}>
+          <div className="modal-panel" onClick={(e) => e.stopPropagation()}>
+            <div className="drawer-head" style={{ marginBottom: 14 }}>
+              <h3 className="drawer-title">Lead {overrideAccept ? 'Accept' : 'Decline'} · {overrideSwap.fromName} → {overrideSwap.toName}</h3>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => setOverrideSwap(null)}>Close</button>
+            </div>
+            <p className="muted" style={{ fontSize: 12 }}>This decision is recorded as a lead override. Accepting also rechecks the recipient’s holiday and rest eligibility.</p>
+            <form onSubmit={submitLeadDecision}>
+              <label className="field">
+                Reason for override
+                <textarea value={overrideReason} onChange={(e) => setOverrideReason(e.target.value)} minLength={5} maxLength={500} required rows={3} placeholder="Explain why the lead is deciding on the recipient’s behalf" />
+              </label>
+              {error && <div className="notice error">{error}</div>}
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 12 }}>
+                <button type="button" className="btn btn-secondary" onClick={() => setOverrideSwap(null)}>Cancel</button>
+                <button type="submit" className="btn" disabled={busy || overrideReason.trim().length < 5}>{busy ? 'Saving…' : `${overrideAccept ? 'Accept' : 'Decline'} and record`}</button>
+              </div>
+            </form>
           </div>
         </div>
       )}
