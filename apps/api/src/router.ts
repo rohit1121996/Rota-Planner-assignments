@@ -8,6 +8,8 @@ import {
   getUserByEmail,
   publicUser,
   saveRota,
+  setUserActive,
+  updateUser,
   users,
   type User,
 } from './db';
@@ -19,7 +21,7 @@ import {
   validZone,
   type Coverage,
 } from './scheduler';
-import { holidaysFor } from './holidays';
+import { cachedHolidayDates, holidayCacheStatus, holidaysFor, refreshHolidayCache } from './holidays';
 
 const sha = (s: string) => createHash('sha256').update(s).digest('hex');
 export async function newSession(userId: string) {
@@ -39,7 +41,8 @@ export async function userFromToken(token?: string): Promise<User | null> {
       'SELECT user_id FROM sessions WHERE token_hash = ? AND expires_at > ?',
     )
     .get(sha(token), Date.now())) as { user_id: string } | null;
-  return row ? await getUser(row.user_id) : null;
+  const user = row ? await getUser(row.user_id) : null;
+  return user?.active ? user : null;
 }
 export function tokenFromRequest(req: Request) {
   const bearer = req.headers.get('authorization')?.match(/^Bearer (.+)$/i)?.[1];
@@ -74,6 +77,13 @@ const swapInput = z.object({
   shiftId: z.string().uuid(),
   toMemberId: z.string().uuid(),
 });
+const memberDetails = z.object({
+  name: z.string().trim().min(2).max(100),
+  email: z.email(),
+  timezone: z.string().refine(validZone),
+  country: z.string().regex(/^[A-Z]{2}$/),
+  manualHolidays: z.array(z.iso.date()),
+});
 
 async function monthResult(month: string) {
   const rota = await getRota(month);
@@ -82,6 +92,7 @@ async function monthResult(month: string) {
   return {
     ...rota,
     loads: loads(rota.shifts, people),
+    holidays: await cachedHolidayDates(people, month),
     members: people.map(publicUser),
     unfilled: rota.shifts.filter((s) => !s.memberId).length,
   };
@@ -113,6 +124,7 @@ export const appRouter = t.router({
         const user = await getUserByEmail(input.email);
         if (
           !user ||
+          !user.active ||
           !(await Bun.password.verify(input.password, user.passwordHash))
         )
           throw new TRPCError({
@@ -158,8 +170,87 @@ export const appRouter = t.router({
           passwordHash: await Bun.password.hash(input.password, {
             algorithm: 'argon2id',
           }),
+          active: true,
         });
         return publicUser((await getUser(id))!);
+      }),
+    update: leadProcedure
+      .input(memberDetails.extend({ id: z.string().uuid() }))
+      .mutation(async ({ input }) => {
+        const existing = await getUser(input.id);
+        if (!existing || existing.role !== 'engineer')
+          throw new TRPCError({ code: 'NOT_FOUND', message: 'Engineer not found' });
+        const emailOwner = await getUserByEmail(input.email);
+        if (emailOwner && emailOwner.id !== input.id)
+          throw new TRPCError({ code: 'CONFLICT', message: 'Email already exists' });
+        const updated = await updateUser(input.id, input);
+        return publicUser(updated!);
+      }),
+    setActive: leadProcedure
+      .input(z.object({ id: z.string().uuid(), active: z.boolean() }))
+      .mutation(async ({ input }) => db.transaction(async () => {
+        const member = await getUser(input.id);
+        if (!member || member.role !== 'engineer')
+          throw new TRPCError({ code: 'NOT_FOUND', message: 'Engineer not found' });
+        if (!input.active) {
+          const future = (await db
+            .query('SELECT COUNT(*) AS count FROM shifts WHERE member_id = ? AND starts_at > ?')
+            .get(input.id, new Date().toISOString())) as { count: number | string };
+          const pending = (await db
+            .query("SELECT COUNT(*) AS count FROM swaps WHERE status = 'pending' AND (from_user_id = ? OR to_user_id = ?)")
+            .get(input.id, input.id)) as { count: number | string };
+          if (Number(future.count) || Number(pending.count))
+            throw new TRPCError({
+              code: 'PRECONDITION_FAILED',
+              message: 'Reassign future shifts and resolve pending swaps before disabling this engineer',
+            });
+        }
+        return publicUser((await setUserActive(input.id, input.active))!);
+      })),
+  }),
+  holidays: t.router({
+    cacheStatus: protectedProcedure.query(holidayCacheStatus),
+    refreshCache: leadProcedure
+      .input(z.object({ month: monthSchema }))
+      .mutation(async ({ input }) => {
+        const members = (await users()).filter((u) => u.role === 'engineer' && u.active);
+        try {
+          return await refreshHolidayCache(members, input.month);
+        } catch (error) {
+          throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: errorMessage(error) });
+        }
+      }),
+  }),
+  analytics: t.router({
+    fairnessSeries: protectedProcedure
+      .input(z.object({ month: monthSchema }))
+      .query(async ({ input }) => {
+        const [year, month] = input.month.split('-').map(Number);
+        const people = (await users()).filter((u) => u.role === 'engineer');
+        const series = [];
+        for (let offset = -2; offset <= 0; offset++) {
+          const key = new Date(Date.UTC(year, month - 1 + offset, 1))
+            .toISOString()
+            .slice(0, 7);
+          const rota = await getRota(key);
+          if (!rota) {
+            series.push({ month: key, generated: false, spread: null, nightPct: null, coveragePct: null });
+            continue;
+          }
+          const stats = loads(rota.shifts, people);
+          const counts = stats.map((item) => item.weightedLoad);
+          const spread = counts.length ? (Math.max(...counts) - Math.min(...counts)) / 2 : 0;
+          const nightCount = stats.reduce((total, item) => total + item.nightShifts, 0);
+          const filledCount = rota.shifts.filter((shift) => !!shift.memberId).length;
+          series.push({
+            month: key,
+            generated: true,
+            spread,
+            nightPct: rota.shifts.length ? (nightCount / rota.shifts.length) * 100 : 0,
+            coveragePct: rota.shifts.length ? (filledCount / rota.shifts.length) * 100 : 0,
+          });
+        }
+        return series;
       }),
   }),
   rota: t.router({
@@ -169,7 +260,7 @@ export const appRouter = t.router({
     generate: leadProcedure
       .input(coverageSchema)
       .mutation(async ({ input }) => {
-        const members = (await users()).filter((u) => u.role === 'engineer');
+        const members = (await users()).filter((u) => u.role === 'engineer' && u.active);
         if (!members.length)
           throw new TRPCError({
             code: 'BAD_REQUEST',
@@ -197,7 +288,7 @@ export const appRouter = t.router({
     preview: protectedProcedure.input(swapInput).query(async ({ input }) => {
       const { month } = await requireShift(input.shiftId);
       const rota = (await getRota(month))!;
-      const members = (await users()).filter((u) => u.role === 'engineer');
+      const members = (await users()).filter((u) => u.role === 'engineer' && u.active);
       const { sets } = await holidaysFor(members, month);
       try {
         return previewHandover(
@@ -236,7 +327,7 @@ export const appRouter = t.router({
             message: 'This shift already has a pending swap',
           });
         const rota = (await getRota(shift.month))!;
-        const members = (await users()).filter((u) => u.role === 'engineer');
+        const members = (await users()).filter((u) => u.role === 'engineer' && u.active);
         const { sets } = await holidaysFor(members, shift.month);
         try {
           previewHandover(
@@ -267,7 +358,7 @@ export const appRouter = t.router({
     list: protectedProcedure.query(async ({ ctx }) => {
       const rows = (await db
         .query(
-          'SELECT swaps.*, shifts.starts_at, shifts.ends_at, sender.name AS from_name, recipient.name AS to_name FROM swaps JOIN shifts ON shifts.id = swaps.shift_id JOIN users sender ON sender.id = swaps.from_user_id JOIN users recipient ON recipient.id = swaps.to_user_id ORDER BY swaps.created_at DESC',
+          'SELECT swaps.*, shifts.starts_at, shifts.ends_at, rotas.month, sender.name AS from_name, recipient.name AS to_name FROM swaps JOIN shifts ON shifts.id = swaps.shift_id JOIN rotas ON rotas.id = shifts.rota_id JOIN users sender ON sender.id = swaps.from_user_id JOIN users recipient ON recipient.id = swaps.to_user_id ORDER BY swaps.created_at DESC',
         )
         .all()) as Record<string, string>[];
       return rows
@@ -285,9 +376,11 @@ export const appRouter = t.router({
           toUserId: r.to_user_id,
           toName: r.to_name,
           status: r.status,
+          month: r.month,
           startsAt: r.starts_at,
           endsAt: r.ends_at,
           createdAt: r.created_at,
+          resolvedAt: r.resolved_at,
         }));
     }),
     respond: protectedProcedure
@@ -321,7 +414,7 @@ export const appRouter = t.router({
             });
           swapMonth = month;
           const rota = (await getRota(month))!;
-          const members = (await users()).filter((u) => u.role === 'engineer');
+          const members = (await users()).filter((u) => u.role === 'engineer' && u.active);
           eligibility = await holidaysFor(members, month);
           try {
             previewHandover(
@@ -355,7 +448,7 @@ export const appRouter = t.router({
               row.shift_id,
               row.to_user_id,
               (await getRota(swapMonth))!.shifts,
-              (await users()).filter((u) => u.role === 'engineer'),
+              (await users()).filter((u) => u.role === 'engineer' && u.active),
               eligibility.sets,
             );
           if (input.accept)

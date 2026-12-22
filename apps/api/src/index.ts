@@ -36,6 +36,7 @@ app.post('/auth/login', async (c) => {
   const user = body.email ? await getUserByEmail(body.email) : null;
   if (
     !user ||
+    !user.active ||
     !body.password ||
     !(await Bun.password.verify(body.password, user.passwordHash))
   )

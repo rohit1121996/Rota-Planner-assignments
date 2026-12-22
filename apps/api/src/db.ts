@@ -4,7 +4,8 @@ import type { Coverage, Member, Shift } from './scheduler';
 const schema = `
  CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE,
   password_hash TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('lead','engineer')),
-  timezone TEXT NOT NULL, country TEXT NOT NULL, manual_holidays TEXT NOT NULL DEFAULT '[]');
+  timezone TEXT NOT NULL, country TEXT NOT NULL, manual_holidays TEXT NOT NULL DEFAULT '[]',
+  active INTEGER NOT NULL DEFAULT 1);
  CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), expires_at BIGINT NOT NULL);
  CREATE TABLE IF NOT EXISTS rotas (id TEXT PRIMARY KEY, month TEXT NOT NULL UNIQUE, coverage TEXT NOT NULL, created_at TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS shifts (id TEXT PRIMARY KEY, rota_id TEXT NOT NULL REFERENCES rotas(id) ON DELETE CASCADE,
@@ -20,12 +21,20 @@ export async function initDb() {
   if (!process.env.DATABASE_URL)
     await db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
   await db.exec(schema);
+  if (process.env.DATABASE_URL) {
+    await db.exec('ALTER TABLE users ADD COLUMN IF NOT EXISTS active INTEGER NOT NULL DEFAULT 1;');
+  } else {
+    const columns = (await db.query('PRAGMA table_info(users)').all()) as { name: string }[];
+    if (!columns.some((column) => column.name === 'active'))
+      await db.exec('ALTER TABLE users ADD COLUMN active INTEGER NOT NULL DEFAULT 1;');
+  }
 }
 
 export type User = Member & {
   email: string;
   role: 'lead' | 'engineer';
   passwordHash: string;
+  active: boolean;
 };
 type UserRow = {
   id: string;
@@ -36,6 +45,7 @@ type UserRow = {
   country: string;
   password_hash: string;
   manual_holidays: string;
+  active: number | string;
 };
 export const publicUser = (u: User) => ({
   id: u.id,
@@ -45,6 +55,7 @@ export const publicUser = (u: User) => ({
   timezone: u.timezone,
   country: u.country,
   manualHolidays: u.manualHolidays,
+  active: u.active,
 });
 const mapUser = (r: UserRow): User => ({
   id: r.id,
@@ -55,6 +66,7 @@ const mapUser = (r: UserRow): User => ({
   country: r.country,
   passwordHash: r.password_hash,
   manualHolidays: JSON.parse(r.manual_holidays),
+  active: Number(r.active) === 1,
 });
 export async function getUser(id: string) {
   const r = (await db
@@ -75,7 +87,7 @@ export async function users() {
 }
 export async function addUser(u: User) {
   await db
-    .query('INSERT INTO users VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    .query('INSERT INTO users (id, name, email, password_hash, role, timezone, country, manual_holidays, active) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
     .run(
       u.id,
       u.name,
@@ -85,7 +97,32 @@ export async function addUser(u: User) {
       u.timezone,
       u.country,
       JSON.stringify(u.manualHolidays),
+      u.active ? 1 : 0,
     );
+}
+export async function updateUser(
+  id: string,
+  input: Pick<User, 'name' | 'email' | 'timezone' | 'country' | 'manualHolidays'>,
+) {
+  await db
+    .query(
+      'UPDATE users SET name = ?, email = ?, timezone = ?, country = ?, manual_holidays = ? WHERE id = ? AND role = ?',
+    )
+    .run(
+      input.name,
+      input.email.toLowerCase(),
+      input.timezone,
+      input.country,
+      JSON.stringify(input.manualHolidays),
+      id,
+      'engineer',
+    );
+  return getUser(id);
+}
+export async function setUserActive(id: string, active: boolean) {
+  await db.query('UPDATE users SET active = ? WHERE id = ? AND role = ?').run(active ? 1 : 0, id, 'engineer');
+  if (!active) await db.query('DELETE FROM sessions WHERE user_id = ?').run(id);
+  return getUser(id);
 }
 export async function getRota(month: string) {
   const row = (await db
@@ -129,18 +166,13 @@ export async function saveRota(c: Coverage, shifts: Shift[]) {
       .query('SELECT id FROM rotas WHERE month = ?')
       .get(c.month)) as { id: string } | null;
     if (old) {
-      const pending = (await db
+      const history = (await db
         .query(
-          "SELECT COUNT(*) as count FROM swaps WHERE status = 'pending' AND shift_id IN (SELECT id FROM shifts WHERE rota_id = ?)",
+          'SELECT COUNT(*) as count FROM swaps WHERE shift_id IN (SELECT id FROM shifts WHERE rota_id = ?)',
         )
         .get(old.id)) as { count: number | string };
-      if (Number(pending.count) > 0)
-        throw new Error('Resolve pending swaps before regenerating this month');
-      await db
-        .query(
-          'DELETE FROM swaps WHERE shift_id IN (SELECT id FROM shifts WHERE rota_id = ?)',
-        )
-        .run(old.id);
+      if (Number(history.count) > 0)
+        throw new Error('This month has swap history. Its rota cannot be regenerated without erasing the audit log.');
       await db.query('DELETE FROM rotas WHERE id = ?').run(old.id);
     }
     await db
@@ -184,6 +216,7 @@ export async function seed() {
     timezone: 'Europe/London',
     country: 'GB',
     manualHolidays: [],
+    active: true,
   });
   for (const [name, email, timezone, country] of examples)
     await addUser({
@@ -195,5 +228,6 @@ export async function seed() {
       passwordHash: hash,
       role: 'engineer',
       manualHolidays: [],
+      active: true,
     });
 }

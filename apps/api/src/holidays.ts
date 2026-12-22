@@ -5,6 +5,7 @@ import { holidaySet } from './scheduler';
 export async function getCountryHolidays(
   country: string,
   year: number,
+  force = false,
 ): Promise<{ holidays: Holiday[]; warning?: string }> {
   const cached = (await db
     .query(
@@ -14,7 +15,7 @@ export async function getCountryHolidays(
     data: string;
     fetched_at: number | string;
   } | null;
-  if (cached && Date.now() - Number(cached.fetched_at) < 7 * 86400_000)
+  if (!force && cached && Date.now() - Number(cached.fetched_at) < 7 * 86400_000)
     return { holidays: JSON.parse(cached.data) };
   let response: Response;
   try {
@@ -62,6 +63,49 @@ export async function getCountryHolidays(
     )
     .run(country, year, JSON.stringify(holidays), Date.now());
   return { holidays };
+}
+
+export async function holidayCacheStatus() {
+  const rows = (await db
+    .query('SELECT country, year, fetched_at FROM holiday_cache ORDER BY country, year')
+    .all()) as { country: string; year: number; fetched_at: number | string }[];
+  return rows.map((row) => ({
+    country: row.country,
+    year: Number(row.year),
+    fetchedAt: new Date(Number(row.fetched_at)).toISOString(),
+  }));
+}
+
+export async function cachedHolidayDates(members: Member[], month: string) {
+  const year = Number(month.slice(0, 4));
+  const countries = [...new Set(members.map((member) => member.country))];
+  const calendars = new Map<string, Holiday[]>();
+  await Promise.all(countries.map(async (country) => {
+    const row = (await db
+      .query('SELECT data FROM holiday_cache WHERE country = ? AND year = ?')
+      .get(country, year)) as { data: string } | null;
+    calendars.set(country, row ? JSON.parse(row.data) as Holiday[] : []);
+  }));
+  return Object.fromEntries(members.map((member) => [
+    member.id,
+    [...holidaySet(member, calendars.get(member.country) ?? [])]
+      .filter((date) => date.startsWith(month))
+      .sort(),
+  ]));
+}
+
+export async function refreshHolidayCache(members: Member[], month: string) {
+  const year = Number(month.slice(0, 4));
+  const monthNumber = Number(month.slice(5, 7));
+  const years =
+    monthNumber === 1 ? [year - 1, year] : monthNumber === 12 ? [year, year + 1] : [year];
+  const countries = [...new Set(members.map((m) => m.country))];
+  await Promise.all(
+    countries.flatMap((country) =>
+      years.map((y) => getCountryHolidays(country, y, true)),
+    ),
+  );
+  return holidayCacheStatus();
 }
 
 export async function holidaysFor(members: Member[], month: string) {

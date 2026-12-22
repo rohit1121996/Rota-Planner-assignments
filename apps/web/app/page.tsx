@@ -8,8 +8,7 @@ const api = createTRPCClient<AppRouter>({
   links: [
     httpBatchLink({
       url: '/api/trpc',
-      fetch: (url, options) =>
-        fetch(url, { ...options, credentials: 'include' }),
+      fetch: (url, options) => fetch(url, { ...options, credentials: 'include' }),
     }),
   ],
 });
@@ -18,59 +17,54 @@ const today = new Date();
 const currentMonth = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}`;
 
 type Rota = NonNullable<Awaited<ReturnType<typeof api.rota.get.query>>>;
+type Shift = Rota['shifts'][number];
 type Person = Awaited<ReturnType<typeof api.members.list.query>>[number];
 type Swap = Awaited<ReturnType<typeof api.swaps.list.query>>[number];
 type SwapPreview = Awaited<ReturnType<typeof api.swaps.preview.query>>;
+type FairnessSeries = Awaited<ReturnType<typeof api.analytics.fairnessSeries.query>>;
+type HolidayCache = Awaited<ReturnType<typeof api.holidays.cacheStatus.query>>;
 
-type Tab = 'overview' | 'plan' | 'swaps';
-type ShiftFilter = 'all' | 'mine' | 'unfilled' | 'weekend' | 'night';
+type WebRoute = 'dashboard' | 'team' | 'swaps' | 'analytics' | 'settings';
+type TzMode = 'local' | 'coverage' | 'utc';
+
+const REGION_MAP: Record<string, string> = {
+  IN: 'India',
+  AE: 'Gulf',
+  SA: 'Gulf',
+  QA: 'Gulf',
+  FR: 'Europe',
+  DE: 'Europe',
+  GB: 'Europe',
+  ES: 'Europe',
+  IT: 'Europe',
+  NL: 'Europe',
+  US: 'US',
+  CA: 'US',
+};
 
 const REGION_PRESETS = [
   { label: 'India (IST · IN)', timezone: 'Asia/Kolkata', country: 'IN' },
   { label: 'UAE / Gulf (GST · AE)', timezone: 'Asia/Dubai', country: 'AE' },
-  {
-    label: 'United Kingdom (GMT/BST · GB)',
-    timezone: 'Europe/London',
-    country: 'GB',
-  },
-  {
-    label: 'Germany (CET/CEST · DE)',
-    timezone: 'Europe/Berlin',
-    country: 'DE',
-  },
-  {
-    label: 'US East (EST/EDT · US)',
-    timezone: 'America/New_York',
-    country: 'US',
-  },
-  {
-    label: 'US West (PST/PDT · US)',
-    timezone: 'America/Los_Angeles',
-    country: 'US',
-  },
-  { label: 'Singapore (SGT · SG)', timezone: 'Asia/Singapore', country: 'SG' },
+  { label: 'United Kingdom (GMT/BST · GB)', timezone: 'Europe/London', country: 'GB' },
+  { label: 'France (CET/CEST · FR)', timezone: 'Europe/Paris', country: 'FR' },
+  { label: 'Germany (CET/CEST · DE)', timezone: 'Europe/Berlin', country: 'DE' },
+  { label: 'US East (EST/EDT · US)', timezone: 'America/New_York', country: 'US' },
+  { label: 'US West (PST/PDT · US)', timezone: 'America/Los_Angeles', country: 'US' },
 ];
 
 const COVERAGE_PRESETS = [
-  {
-    label: 'Daytime 08:00–20:00 (6h)',
-    startHour: 8,
-    endHour: 20,
-    shiftHours: 6,
-  },
-  {
-    label: '24/7 Follow-the-sun (8h)',
-    startHour: 0,
-    endHour: 24,
-    shiftHours: 8,
-  },
-  {
-    label: 'Overnight 20:00–08:00 (6h)',
-    startHour: 20,
-    endHour: 8,
-    shiftHours: 6,
-  },
+  { label: 'Daytime 08:00–20:00 (6h)', startHour: 8, endHour: 20, shiftHours: 6 },
+  { label: '24/7 Follow-the-sun (8h)', startHour: 0, endHour: 24, shiftHours: 8 },
+  { label: 'Overnight 20:00–08:00 (6h)', startHour: 20, endHour: 8, shiftHours: 6 },
 ];
+
+function regionOf(country: string) {
+  return REGION_MAP[country.toUpperCase()] || 'Global';
+}
+
+function holidaySourceOf(country: string) {
+  return ['IN', 'AE'].includes(country.toUpperCase()) ? 'Fallback Config' : 'Nager.Date';
+}
 
 function formatDateTime(iso: string, zone: string) {
   return new Intl.DateTimeFormat('en-GB', {
@@ -84,21 +78,21 @@ function formatDateTime(iso: string, zone: string) {
   }).format(new Date(iso));
 }
 
-function formatClock(zone: string) {
-  try {
-    return new Intl.DateTimeFormat('en-GB', {
-      timeZone: zone,
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-    }).format(new Date());
-  } catch {
-    return '—';
-  }
+function formatTimeOnly(iso: string, zone: string) {
+  return new Intl.DateTimeFormat('en-GB', {
+    timeZone: zone,
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(new Date(iso));
 }
 
-function formatHour(h: number) {
-  return `${String(h % 24).padStart(2, '0')}:00`;
+function formatMonthLabel(month: string) {
+  return new Date(`${month}-01T12:00:00Z`).toLocaleDateString('en', {
+    month: 'long',
+    year: 'numeric',
+    timeZone: 'UTC',
+  });
 }
 
 function stepMonth(month: string, delta: number) {
@@ -106,12 +100,26 @@ function stepMonth(month: string, delta: number) {
   return new Date(Date.UTC(y, m - 1 + delta, 1)).toISOString().slice(0, 7);
 }
 
-function isLocalWeekend(iso: string, zone: string) {
-  const wd = new Intl.DateTimeFormat('en-US', {
+function daysInMonth(month: string) {
+  const [y, m] = month.split('-').map(Number);
+  return new Date(Date.UTC(y, m, 0)).getUTCDate();
+}
+
+function dayOfMonthInZone(iso: string, month: string, zone: string) {
+  const parts = new Intl.DateTimeFormat('en-CA', {
     timeZone: zone,
-    weekday: 'short',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
   }).format(new Date(iso));
-  return wd === 'Sat' || wd === 'Sun';
+  if (!parts.startsWith(month)) return null;
+  return Number(parts.slice(8, 10));
+}
+
+function isWeekendDay(month: string, day: number) {
+  const d = new Date(`${month}-${String(day).padStart(2, '0')}T12:00:00Z`);
+  const wd = d.getUTCDay();
+  return wd === 0 || wd === 6;
 }
 
 function isLocalNight(startsAt: string, endsAt: string, zone: string) {
@@ -119,11 +127,7 @@ function isLocalNight(startsAt: string, endsAt: string, zone: string) {
   const end = new Date(endsAt).getTime();
   while (t < end) {
     const h = Number(
-      new Intl.DateTimeFormat('en-GB', {
-        timeZone: zone,
-        hour: '2-digit',
-        hour12: false,
-      }).format(new Date(t)),
+      new Intl.DateTimeFormat('en-GB', { timeZone: zone, hour: '2-digit', hour12: false }).format(new Date(t)),
     );
     if (h < 7 || h >= 22) return true;
     t += 3600_000;
@@ -131,17 +135,14 @@ function isLocalNight(startsAt: string, endsAt: string, zone: string) {
   return false;
 }
 
-function daysInMonth(month: string) {
-  const [y, m] = month.split('-').map(Number);
-  return new Date(Date.UTC(y, m, 0)).getUTCDate();
+function formatHour(h: number) {
+  return `${String(h % 24).padStart(2, '0')}:00`;
 }
 
-function ErrorNote({ message }: { message: string }) {
-  return message ? (
-    <div className="notice error" role="alert">
-      {message}
-    </div>
-  ) : null;
+function csvCell(value: string | number | null) {
+  const raw = String(value ?? '');
+  const safe = /^[\s]*[=+\-@]/.test(raw) ? `'${raw}` : raw;
+  return `"${safe.replace(/"/g, '""')}"`;
 }
 
 export default function Home() {
@@ -151,33 +152,30 @@ export default function Home() {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
 
-  const [tab, setTab] = useState<Tab>('overview');
+  const [route, setRoute] = useState<WebRoute>('dashboard');
+  const [tzMode, setTzMode] = useState<TzMode>('local');
   const [month, setMonth] = useState(currentMonth);
   const [zone, setZone] = useState('UTC');
-  const [coverage, setCoverage] = useState({
-    startHour: 8,
-    endHour: 20,
-    shiftHours: 6,
-  });
-  const [timeView, setTimeView] = useState<'viewer' | 'coverage'>('viewer');
+  const [coverage, setCoverage] = useState({ startHour: 8, endHour: 20, shiftHours: 6 });
 
   const [roster, setRoster] = useState<Rota | null>(null);
   const [members, setMembers] = useState<Person[]>([]);
   const [swaps, setSwaps] = useState<Swap[]>([]);
+  const [fairnessSeries, setFairnessSeries] = useState<FairnessSeries>([]);
+  const [holidayCache, setHolidayCache] = useState<HolidayCache>([]);
 
-  const [filter, setFilter] = useState<ShiftFilter>('all');
-  const [engineerFilter, setEngineerFilter] = useState<string>('all');
-  const [searchQuery, setSearchQuery] = useState('');
+  // Dashboard UI state
+  const [selectedEngineerId, setSelectedEngineerId] = useState<string | null>(null);
+  const [dashView, setDashView] = useState<'matrix' | 'table'>('matrix');
+  const [whyShift, setWhyShift] = useState<{ shift: Shift; member: Person | null } | null>(null);
+  const [showGenerateModal, setShowGenerateModal] = useState(false);
+  const [showExportModal, setShowExportModal] = useState(false);
 
-  const [swapShiftId, setSwapShiftId] = useState<string | null>(null);
-  const [swapRecipientId, setSwapRecipientId] = useState<string>('');
-  const [swapPreview, setSwapPreview] = useState<SwapPreview | null>(null);
-  const [swapError, setSwapError] = useState('');
-
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const [message, setMessage] = useState('');
-
+  // Team UI state
+  const [teamRegionFilter, setTeamRegionFilter] = useState('ALL');
+  const [teamSearch, setTeamSearch] = useState('');
+  const [showAddMemberModal, setShowAddMemberModal] = useState(false);
+  const [editingMemberId, setEditingMemberId] = useState<string | null>(null);
   const [memberForm, setMemberForm] = useState({
     name: '',
     email: '',
@@ -187,23 +185,34 @@ export default function Home() {
     manualHolidays: '',
   });
 
-  const viewerZone = useMemo(
-    () => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
-    [],
-  );
+  // Swaps UI state
+  const [swapFilter, setSwapFilter] = useState<'ALL' | 'pending' | 'accepted' | 'declined'>('ALL');
+  const [drawerSwap, setDrawerSwap] = useState<Swap | null>(null);
+  const [swapShiftTarget, setSwapShiftTarget] = useState<Shift | null>(null);
+  const [swapRecipientId, setSwapRecipientId] = useState('');
+  const [swapPreview, setSwapPreview] = useState<SwapPreview | null>(null);
+  const [swapPreviewError, setSwapPreviewError] = useState('');
+
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+
+  const viewerZone = useMemo(() => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC', []);
 
   const refresh = useCallback(async (m: string) => {
-    const [people, rota, swapList] = await Promise.all([
+    const [people, rota, swapList, series, cache] = await Promise.all([
       api.members.list.query(),
       api.rota.get.query({ month: m }),
       api.swaps.list.query(),
+      api.analytics.fairnessSeries.query({ month: m }),
+      api.holidays.cacheStatus.query(),
     ]);
     setMembers(people);
     setRoster(rota);
     setSwaps(swapList);
-    if (rota?.coverage?.timezone) {
-      setZone(rota.coverage.timezone);
-    }
+    setFairnessSeries(series);
+    setHolidayCache(cache);
+    if (rota?.coverage?.timezone) setZone(rota.coverage.timezone);
   }, []);
 
   useEffect(() => {
@@ -221,6 +230,8 @@ export default function Home() {
     if (me) refresh(month).catch((e) => setError(e.message));
   }, [month, me, refresh]);
 
+  useEffect(() => setSelectedEngineerId(null), [month]);
+
   async function signIn(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
@@ -235,131 +246,10 @@ export default function Home() {
       if (!r.ok) throw new Error((await r.json()).error || 'Sign-in failed');
       const user = await api.auth.me.query();
       setMe(user);
+      setRoute('dashboard');
       await refresh(month);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Sign-in failed');
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function generateRota(e: React.FormEvent) {
-    e.preventDefault();
-    setBusy(true);
-    setError('');
-    setMessage('');
-    try {
-      const result = await api.rota.generate.mutate({
-        month,
-        timezone: zone,
-        ...coverage,
-      });
-      setRoster(result);
-      setMessage(
-        `Generated ${result.shifts.length} shifts for ${month}. ${
-          result.unfilled
-            ? `${result.unfilled} slot(s) remain unfilled.`
-            : 'All slots covered.'
-        }`,
-      );
-      setTab('overview');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not generate rota');
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function addMember(e: React.FormEvent) {
-    e.preventDefault();
-    setBusy(true);
-    setError('');
-    setMessage('');
-    try {
-      await api.members.add.mutate({
-        ...memberForm,
-        country: memberForm.country.toUpperCase(),
-        manualHolidays: memberForm.manualHolidays
-          .split(',')
-          .map((s) => s.trim())
-          .filter(Boolean),
-      });
-      setMemberForm({
-        name: '',
-        email: '',
-        password: '',
-        timezone: 'Asia/Kolkata',
-        country: 'IN',
-        manualHolidays: '',
-      });
-      await refresh(month);
-      setMessage('Engineer added. Share their temporary credentials securely.');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not add engineer');
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function openSwapPreview(shiftId: string, toMemberId: string) {
-    setSwapShiftId(shiftId);
-    setSwapRecipientId(toMemberId);
-    setSwapPreview(null);
-    setSwapError('');
-    if (!toMemberId) return;
-    setBusy(true);
-    try {
-      const preview = await api.swaps.preview.query({ shiftId, toMemberId });
-      setSwapPreview(preview);
-    } catch (err) {
-      setSwapError(
-        err instanceof Error
-          ? err.message
-          : 'Recipient is unavailable for this shift',
-      );
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function submitSwap() {
-    if (!swapShiftId || !swapRecipientId) return;
-    setBusy(true);
-    setError('');
-    setMessage('');
-    try {
-      await api.swaps.request.mutate({
-        shiftId: swapShiftId,
-        toMemberId: swapRecipientId,
-      });
-      setSwapShiftId(null);
-      setSwapRecipientId('');
-      setSwapPreview(null);
-      await refresh(month);
-      setMessage(
-        'Handover request sent. The shift updates once the other engineer accepts.',
-      );
-    } catch (err) {
-      setSwapError(
-        err instanceof Error ? err.message : 'Could not send swap request',
-      );
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function respondSwap(id: string, accept: boolean) {
-    setBusy(true);
-    setError('');
-    setMessage('');
-    try {
-      await api.swaps.respond.mutate({ id, accept });
-      await refresh(month);
-      setMessage(
-        accept ? 'Swap accepted and rota updated.' : 'Swap request declined.',
-      );
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not update swap');
     } finally {
       setBusy(false);
     }
@@ -371,6 +261,216 @@ export default function Home() {
     setRoster(null);
     setMembers([]);
     setSwaps([]);
+    setFairnessSeries([]);
+    setHolidayCache([]);
+  }
+
+  async function generateRota(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      const result = await api.rota.generate.mutate({ month, timezone: zone, ...coverage });
+      setRoster(result);
+      await refresh(month);
+      setShowGenerateModal(false);
+      setRoute('dashboard');
+      setNotice(
+        `Generated ${result.shifts.length} shifts for ${formatMonthLabel(month)}. ${
+          result.unfilled ? `${result.unfilled} slot(s) need cover.` : '100% covered.'
+        }`,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not generate rota');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function openMemberForm(member?: Person) {
+    setEditingMemberId(member?.id ?? null);
+    setMemberForm({
+      name: member?.name ?? '',
+      email: member?.email ?? '',
+      password: '',
+      timezone: member?.timezone ?? 'Asia/Kolkata',
+      country: member?.country ?? 'IN',
+      manualHolidays: member?.manualHolidays.join(', ') ?? '',
+    });
+    setError('');
+    setShowAddMemberModal(true);
+  }
+
+  async function saveMember(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      const details = {
+        name: memberForm.name,
+        email: memberForm.email,
+        country: memberForm.country.toUpperCase(),
+        timezone: memberForm.timezone,
+        manualHolidays: memberForm.manualHolidays
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean),
+      };
+      if (editingMemberId) {
+        await api.members.update.mutate({ id: editingMemberId, ...details });
+      } else {
+        await api.members.add.mutate({ ...details, password: memberForm.password });
+      }
+      setMemberForm({
+        name: '',
+        email: '',
+        password: '',
+        timezone: 'Asia/Kolkata',
+        country: 'IN',
+        manualHolidays: '',
+      });
+      setShowAddMemberModal(false);
+      setEditingMemberId(null);
+      await refresh(month);
+      setNotice(
+        editingMemberId
+          ? 'Engineer updated. Regenerate affected months if their location or holidays changed.'
+          : 'Team member added. Share their temporary credentials securely.',
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not add engineer');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function changeMemberStatus(member: Person) {
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await api.members.setActive.mutate({ id: member.id, active: !member.active });
+      await refresh(month);
+      setSelectedEngineerId(null);
+      setNotice(`${member.name} is now ${member.active ? 'inactive' : 'active'}.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not change engineer status');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function refreshHolidays() {
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      const result = await api.holidays.refreshCache.mutate({ month });
+      setHolidayCache(result);
+      await refresh(month);
+      setNotice(`Holiday calendars refreshed for ${formatMonthLabel(month)}.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not refresh holiday calendars');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function previewSwapForShift(shiftId: string, toMemberId: string) {
+    setSwapRecipientId(toMemberId);
+    setSwapPreview(null);
+    setSwapPreviewError('');
+    if (!toMemberId) return;
+    setBusy(true);
+    try {
+      setSwapPreview(await api.swaps.preview.query({ shiftId, toMemberId }));
+    } catch (err) {
+      setSwapPreviewError(err instanceof Error ? err.message : 'Recipient unavailable for this shift');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function submitSwapRequest() {
+    if (!swapShiftTarget || !swapRecipientId) return;
+    setBusy(true);
+    setSwapPreviewError('');
+    try {
+      await api.swaps.request.mutate({ shiftId: swapShiftTarget.id, toMemberId: swapRecipientId });
+      setSwapShiftTarget(null);
+      setSwapRecipientId('');
+      setSwapPreview(null);
+      setWhyShift(null);
+      await refresh(month);
+      setNotice('Swap request sent. Shift updates once the target engineer accepts.');
+    } catch (err) {
+      setSwapPreviewError(err instanceof Error ? err.message : 'Could not send swap request');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function respondSwap(id: string, accept: boolean) {
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await api.swaps.respond.mutate({ id, accept });
+      setDrawerSwap(null);
+      await refresh(month);
+      setNotice(accept ? 'Swap accepted and committed to rota.' : 'Swap request declined.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update swap');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function exportRota(format: 'csv' | 'json') {
+    if (!roster) return;
+    const byId = new Map(members.map((m) => [m.id, m]));
+    let content = '';
+    let mime = 'text/plain';
+    if (format === 'json') {
+      content = JSON.stringify(roster, null, 2);
+      mime = 'application/json';
+    } else {
+      const rows = ['startsAt,endsAt,engineer,timezone,reason'];
+      for (const s of roster.shifts) {
+        const m = s.memberId ? byId.get(s.memberId) : null;
+        rows.push([s.startsAt, s.endsAt, m?.name || 'Unfilled', m?.timezone || '', s.reason].map(csvCell).join(','));
+      }
+      content = rows.join('\n');
+      mime = 'text/csv';
+    }
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `rota-${month}.${format}`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setShowExportModal(false);
+    setNotice(`Downloaded rota-${month}.${format}`);
+  }
+
+  function exportSwapAudit() {
+    const rows = [['id', 'requestedAt', 'resolvedAt', 'from', 'to', 'shiftStart', 'shiftEnd', 'status'].join(',')];
+    for (const swap of swaps) {
+      rows.push([
+        swap.id, swap.createdAt, swap.resolvedAt, swap.fromName, swap.toName,
+        swap.startsAt, swap.endsAt, swap.status,
+      ].map(csvCell).join(','));
+    }
+    const url = URL.createObjectURL(new Blob([rows.join('\n')], { type: 'text/csv' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `rota-swap-history-${month}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+    setNotice('Swap history CSV downloaded.');
   }
 
   if (checking) {
@@ -381,40 +481,27 @@ export default function Home() {
     );
   }
 
+  // Web / 01 Sign-In
   if (!me) {
     return (
       <main className="login-wrap">
-        <div className="login-brand">
-          <div className="mark">R</div>
-          <h1>Rota</h1>
-          <p>
-            Fair monthly on-call scheduling across India, the Gulf, Europe, and
-            the US.
+        <div className="login-card">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 14 }}>
+            <span className="mark">R</span>
+            <p className="login-eyebrow">Lead Workspace · Web</p>
+          </div>
+          <h1>Sign in to Rota</h1>
+          <p className="login-sub">
+            Manage global support engineers, local public holidays, and monthly on-call rotas.
           </p>
-          <ul className="login-points">
-            <li>
-              Respects every engineer’s local public holidays and 11-hour rest
-              rule
-            </li>
-            <li>
-              Shows every shift in your local time and the assignee’s local time
-            </li>
-            <li>Transparent fairness scoring and swap impact previews</li>
-          </ul>
-        </div>
-        <div className="login-pane">
-          <form className="login-card" onSubmit={signIn}>
-            <h2>Sign in</h2>
-            <p className="muted">
-              Enter your team lead or engineer credentials.
-            </p>
+          <form onSubmit={signIn}>
             <label className="field">
               Email
               <input
                 type="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="you@company.com"
+                placeholder="lead@example.com"
                 required
                 autoComplete="username"
               />
@@ -438,11 +525,15 @@ export default function Home() {
                 </button>
               </div>
             </label>
-            <ErrorNote message={error} />
+            {error && <div className="notice error">{error}</div>}
             <button className="btn btn-full" disabled={busy}>
-              {busy ? 'Signing in…' : 'Sign in'}
+              {busy ? 'Signing in…' : 'Sign In → Dashboard'}
             </button>
           </form>
+          <div className="demo-box">
+            <b>Seeded Workspace</b>
+            Sign in with your lead account. Engineers use the mobile app to view shifts and request handovers.
+          </div>
         </div>
       </main>
     );
@@ -450,1054 +541,1454 @@ export default function Home() {
 
   const isLead = me.role === 'lead';
   const engineers = members.filter((m) => m.role === 'engineer');
+  const activeEngineers = engineers.filter((m) => m.active);
   const byId = new Map(members.map((m) => [m.id, m]));
   const displayZone =
-    timeView === 'coverage' && roster?.coverage?.timezone
-      ? roster.coverage.timezone
-      : viewerZone;
+    tzMode === 'utc'
+      ? 'UTC'
+      : tzMode === 'coverage' && roster?.coverage?.timezone
+        ? roster.coverage.timezone
+        : viewerZone;
 
   const pendingSwaps = swaps.filter((s) => s.status === 'pending');
-  const incomingSwaps = pendingSwaps.filter((s) => s.toUserId === me.id);
-  const outgoingSwaps = pendingSwaps.filter((s) => s.fromUserId === me.id);
+  const swapsForMonth = swaps.filter((s) => s.month === month);
+  const totalDays = daysInMonth(month);
 
-  // Live slot estimate for coverage form
-  const spanHours =
-    coverage.endHour > coverage.startHour
-      ? coverage.endHour - coverage.startHour
-      : 24 - coverage.startHour + coverage.endHour;
-  const slotsPerDay =
-    coverage.shiftHours > 0 ? Math.ceil(spanHours / coverage.shiftHours) : 0;
-  const estimatedMonthlySlots = slotsPerDay * daysInMonth(month);
-  const crossesMidnight = coverage.endHour <= coverage.startHour;
-
+  // KPI calculations from real roster data
   const engineerLoads =
-    roster?.loads.filter((l) => byId.get(l.memberId)?.role === 'engineer') ??
-    [];
+    roster?.loads.filter((l) => byId.get(l.memberId)?.role === 'engineer' && byId.get(l.memberId)?.active) ?? [];
+  const shiftCounts = engineerLoads.map((l) => l.shifts);
+  const spread =
+    shiftCounts.length > 0
+      ? ((Math.max(...shiftCounts) - Math.min(...shiftCounts)) / 2).toFixed(1)
+      : '—';
+  const totalShifts = roster?.shifts.length ?? 0;
+  const filledShifts = totalShifts - (roster?.unfilled ?? 0);
+  const coveragePct = totalShifts > 0 ? `${Math.round((filledShifts / totalShifts) * 100)}%` : '—';
+  const totalNights = engineerLoads.reduce((acc, l) => acc + l.nightShifts, 0);
+  const unsocialPct = totalShifts > 0 ? `${((totalNights / totalShifts) * 100).toFixed(1)}%` : '—';
   const maxLoad = Math.max(...engineerLoads.map((l) => l.weightedLoad), 1);
 
-  const filteredShifts = (roster?.shifts ?? []).filter((s) => {
-    const member = s.memberId ? byId.get(s.memberId) : null;
-    if (filter === 'mine' && s.memberId !== me.id) return false;
-    if (filter === 'unfilled' && s.memberId) return false;
-    if (
-      filter === 'weekend' &&
-      (!member || !isLocalWeekend(s.startsAt, member.timezone))
-    )
-      return false;
-    if (
-      filter === 'night' &&
-      (!member || !isLocalNight(s.startsAt, s.endsAt, member.timezone))
-    )
-      return false;
-    if (engineerFilter !== 'all' && s.memberId !== engineerFilter) return false;
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase();
-      const nameMatch = (member?.name || 'unfilled').toLowerCase().includes(q);
-      const reasonMatch = s.reason.toLowerCase().includes(q);
-      if (!nameMatch && !reasonMatch) return false;
-    }
-    return true;
+  const visibleEngineers = engineers.filter(
+    (eng) => (eng.active || !!roster?.shifts.some((shift) => shift.memberId === eng.id)) && (!selectedEngineerId || eng.id === selectedEngineerId),
+  );
+  const regionsOrder = ['India', 'Gulf', 'Europe', 'US', 'Global'];
+  const unfilledShifts = (roster?.shifts ?? []).filter((s) => !s.memberId);
+
+  const navItems: { id: WebRoute; label: string; badge?: number }[] = [
+    { id: 'dashboard', label: 'Dashboard' },
+    ...(isLead ? [{ id: 'team' as WebRoute, label: 'Team & Coverage' }] : []),
+    { id: 'swaps', label: 'Swaps & Audit', badge: pendingSwaps.length || undefined },
+    { id: 'analytics', label: 'Analytics' },
+    { id: 'settings', label: 'Settings' },
+  ];
+
+  // Filtered team members for Team & Coverage
+  const filteredTeam = engineers.filter((m) => {
+    const regOk = teamRegionFilter === 'ALL' || regionOf(m.country) === teamRegionFilter;
+    const q = teamSearch.trim().toLowerCase();
+    const searchOk =
+      !q ||
+      m.name.toLowerCase().includes(q) ||
+      m.country.toLowerCase().includes(q) ||
+      m.timezone.toLowerCase().includes(q);
+    return regOk && searchOk;
   });
 
+  // Filtered swaps
+  const filteredSwaps = swaps.filter((s) => swapFilter === 'ALL' || s.status === swapFilter);
+
   return (
-    <div className="shell">
-      <aside className="sidebar">
-        <div className="brand">
-          <div className="mark">R</div>
-          <span>Rota</span>
-        </div>
-        <nav aria-label="Primary">
-          <button
-            type="button"
-            className={`nav-item ${tab === 'overview' ? 'active' : ''}`}
-            onClick={() => setTab('overview')}
-          >
-            <span>Rota & Fairness</span>
-          </button>
-          {isLead && (
-            <button
-              type="button"
-              className={`nav-item ${tab === 'plan' ? 'active' : ''}`}
-              onClick={() => setTab('plan')}
-            >
-              <span>Coverage & Team</span>
-            </button>
-          )}
-          <button
-            type="button"
-            className={`nav-item ${tab === 'swaps' ? 'active' : ''}`}
-            onClick={() => setTab('swaps')}
-          >
-            <span>Swaps</span>
-            {pendingSwaps.length > 0 && (
-              <span className="nav-badge">{pendingSwaps.length}</span>
-            )}
-          </button>
-        </nav>
-
-        <div className="sidebar-bottom">
-          <span className="avatar">{me.name.slice(0, 1)}</span>
+    <div className="shell-root">
+      {/* Top Prototype Workspace Bar */}
+      <header className="topbar">
+        <div className="topbar-left">
+          <span className="mark">R</span>
           <div>
-            <b>{me.name}</b>
-            <small>{isLead ? 'Team lead' : 'On-call engineer'}</small>
+            <div className="topbar-title">Rota</div>
+            <div className="topbar-sub">On-Call Operations · {isLead ? 'Lead Portal' : 'Engineer View'}</div>
           </div>
-          <button type="button" className="text-button" onClick={signOut}>
-            Sign out
-          </button>
         </div>
-      </aside>
+        <div className="topbar-right">
+          <label className="tz-pill">
+            <span>TZ</span>
+            <select value={tzMode} onChange={(e) => setTzMode(e.target.value as TzMode)}>
+              <option value="local">Local ({viewerZone})</option>
+              {roster?.coverage?.timezone && (
+                <option value="coverage">Coverage ({roster.coverage.timezone})</option>
+              )}
+              <option value="utc">UTC</option>
+            </select>
+          </label>
+          <div className="month-stepper">
+            <button type="button" className="btn-icon" onClick={() => setMonth((m) => stepMonth(m, -1))}>
+              ‹
+            </button>
+            <span className="tabular">{formatMonthLabel(month)}</span>
+            <button type="button" className="btn-icon" onClick={() => setMonth((m) => stepMonth(m, 1))}>
+              ›
+            </button>
+          </div>
+        </div>
+      </header>
 
+      {/* Mobile Web Nav */}
       <div className="mobile-nav">
-        <button
-          type="button"
-          className={`nav-item ${tab === 'overview' ? 'active' : ''}`}
-          onClick={() => setTab('overview')}
-        >
-          Rota & Fairness
-        </button>
-        {isLead && (
+        {navItems.map((item) => (
           <button
+            key={item.id}
             type="button"
-            className={`nav-item ${tab === 'plan' ? 'active' : ''}`}
-            onClick={() => setTab('plan')}
+            className={`nav-item ${route === item.id ? 'active' : ''}`}
+            onClick={() => setRoute(item.id)}
           >
-            Coverage & Team
+            {item.label} {item.badge ? `(${item.badge})` : ''}
           </button>
-        )}
-        <button
-          type="button"
-          className={`nav-item ${tab === 'swaps' ? 'active' : ''}`}
-          onClick={() => setTab('swaps')}
-        >
-          Swaps {pendingSwaps.length > 0 ? `(${pendingSwaps.length})` : ''}
-        </button>
+        ))}
         <button type="button" className="nav-item" onClick={signOut}>
           Sign out
         </button>
       </div>
 
-      <main className="main">
-        <header className="topline">
-          <span>WORKSPACE / ON-CALL OPERATIONS</span>
-          <div className="tz-toggle" role="group" aria-label="Display timezone">
-            <button
-              type="button"
-              className={timeView === 'viewer' ? 'active' : ''}
-              onClick={() => setTimeView('viewer')}
-            >
-              My time ({viewerZone})
-            </button>
-            {roster?.coverage?.timezone && (
-              <button
-                type="button"
-                className={timeView === 'coverage' ? 'active' : ''}
-                onClick={() => setTimeView('coverage')}
-              >
-                Coverage ({roster.coverage.timezone})
-              </button>
-            )}
-          </div>
-        </header>
-
-        <div className="title-row">
+      <div className="shell-body">
+        {/* Sidebar */}
+        <aside className="sidebar">
           <div>
-            <p className="eyebrow">
-              {tab === 'overview'
-                ? 'MONTHLY SCHEDULE'
-                : tab === 'plan'
-                  ? 'CONFIGURATION'
-                  : 'HANDOVERS'}
-            </p>
-            <h1>
-              {tab === 'overview'
-                ? 'On-call overview'
-                : tab === 'plan'
-                  ? 'Coverage & team'
-                  : 'Shift swaps'}
-            </h1>
-            <p className="muted">
-              {tab === 'overview'
-                ? 'Inspect shift assignments, local times, and workload fairness across regions.'
-                : tab === 'plan'
-                  ? 'Configure daily coverage windows and manage regional team members.'
-                  : 'Review pending handover requests and their impact on team fairness.'}
-            </p>
+            <div className="sidebar-section-label">{isLead ? 'Lead Workspace' : 'Engineer Workspace'}</div>
+            <nav>
+              {navItems.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={`nav-item ${route === item.id ? 'active' : ''}`}
+                  onClick={() => setRoute(item.id)}
+                >
+                  <span>{item.label}</span>
+                  {item.badge ? <span className="nav-badge tabular">{item.badge}</span> : null}
+                </button>
+              ))}
+            </nav>
           </div>
-          <div className="month-controls">
-            <button
-              type="button"
-              className="btn-icon"
-              aria-label="Previous month"
-              onClick={() => setMonth((m) => stepMonth(m, -1))}
-            >
-              ‹
-            </button>
-            <input
-              type="month"
-              className="month-input tabular"
-              aria-label="Select month"
-              value={month}
-              onChange={(e) => setMonth(e.target.value)}
-            />
-            <button
-              type="button"
-              className="btn-icon"
-              aria-label="Next month"
-              onClick={() => setMonth((m) => stepMonth(m, 1))}
-            >
-              ›
+
+          <div className="sidebar-footer">
+            <b>{me.name}</b>
+            <small>
+              {isLead ? 'Engineering Lead' : 'On-Call Engineer'} · {me.timezone}
+            </small>
+            <button type="button" className="signout-link" onClick={signOut}>
+              Sign out
             </button>
           </div>
-        </div>
+        </aside>
 
-        <ErrorNote message={error} />
-        {message && (
-          <div className="notice success" role="status">
-            {message}
-          </div>
-        )}
+        {/* Main Content */}
+        <main className="main-content">
+          {error && <div className="notice error">{error}</div>}
+          {notice && <div className="notice success">{notice}</div>}
 
-        {isLead && pendingSwaps.length > 0 && tab === 'plan' && (
-          <div className="notice warn">
-            There{' '}
-            {pendingSwaps.length === 1
-              ? 'is 1 pending swap'
-              : `are ${pendingSwaps.length} pending swaps`}
-            . Resolve pending swaps before regenerating the {month} rota.
-          </div>
-        )}
-
-        <div className="stats">
-          <div className="stat">
-            <span>Scheduled shifts</span>
-            <strong>{roster?.shifts.length ?? '—'}</strong>
-            <small>For {month}</small>
-          </div>
-          <div
-            className={`stat ${roster && roster.unfilled > 0 ? 'stat-warn' : ''}`}
-          >
-            <span>Open coverage</span>
-            <strong>{roster?.unfilled ?? '—'}</strong>
-            <small>
-              {roster?.unfilled ? 'Needs manual cover' : 'All slots filled'}
-            </small>
-          </div>
-          <div className="stat">
-            <span>Engineers</span>
-            <strong>{engineers.length}</strong>
-            <small>
-              Across {new Set(engineers.map((m) => m.country)).size} countries
-            </small>
-          </div>
-          <div className="stat">
-            <span>Pending swaps</span>
-            <strong>{pendingSwaps.length}</strong>
-            <small>
-              {incomingSwaps.length > 0
-                ? `${incomingSwaps.length} awaiting your decision`
-                : 'No action needed'}
-            </small>
-          </div>
-        </div>
-
-        {tab === 'overview' && (
-          <>
-            {roster && (
-              <section className="panel">
-                <div className="section-heading">
-                  <div>
-                    <p className="eyebrow">FAIRNESS</p>
-                    <h2>Team load distribution</h2>
-                  </div>
-                  <span className="muted">
-                    Weighted = shifts + 0.5 × weekend + 0.5 × night
-                  </span>
-                </div>
-                <div className="table-wrap">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>Engineer</th>
-                        <th>Region</th>
-                        <th>Shifts</th>
-                        <th>Weekends</th>
-                        <th>Nights</th>
-                        <th>Weighted load</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {engineerLoads.map((l) => {
-                        const person = byId.get(l.memberId);
-                        const pct = Math.round(
-                          (l.weightedLoad / maxLoad) * 100,
-                        );
-                        return (
-                          <tr
-                            key={l.memberId}
-                            className={l.memberId === me.id ? 'mine' : ''}
-                          >
-                            <td>
-                              <b>{l.name}</b>
-                              {l.memberId === me.id && (
-                                <span
-                                  className="badge badge-ok"
-                                  style={{ marginLeft: 8 }}
-                                >
-                                  You
-                                </span>
-                              )}
-                            </td>
-                            <td className="muted">
-                              {person
-                                ? `${person.country} · ${person.timezone}`
-                                : '—'}
-                            </td>
-                            <td className="tabular">{l.shifts}</td>
-                            <td className="tabular">{l.weekendShifts}</td>
-                            <td className="tabular">{l.nightShifts}</td>
-                            <td className="tabular">
-                              <span
-                                className="load-bar-track"
-                                aria-hidden="true"
-                              >
-                                <span
-                                  className="load-bar-fill"
-                                  style={{ width: `${pct}%` }}
-                                />
-                              </span>
-                              <strong>{l.weightedLoad.toFixed(1)}</strong>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              </section>
-            )}
-
-            <section className="panel">
-              <div className="section-heading">
+          {/* WEB / 02 DASHBOARD */}
+          {route === 'dashboard' && (
+            <>
+              <div className="page-header">
                 <div>
-                  <p className="eyebrow">SCHEDULE</p>
-                  <h2>Monthly rota</h2>
-                </div>
-                {isLead && (
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    onClick={() => setTab('plan')}
-                  >
+                  <h1>Rota Dashboard — {formatMonthLabel(month)}</h1>
+                  <p>
                     {roster
-                      ? 'Adjust coverage & regenerate'
-                      : 'Configure & generate'}
-                  </button>
-                )}
+                      ? `Coverage ${roster.coverage.timezone} (${formatHour(roster.coverage.startHour)}–${formatHour(roster.coverage.endHour)}, ${roster.coverage.shiftHours}h shifts) · Viewing in ${displayZone}`
+                      : `No rota generated for ${formatMonthLabel(month)} yet.`}
+                  </p>
+                </div>
+                <div className="header-actions">
+                  {roster && (
+                    <div className="filter-pills">
+                      <button
+                        type="button"
+                        className={`filter-pill ${dashView === 'matrix' ? 'active' : ''}`}
+                        onClick={() => setDashView('matrix')}
+                      >
+                        Matrix
+                      </button>
+                      <button
+                        type="button"
+                        className={`filter-pill ${dashView === 'table' ? 'active' : ''}`}
+                        onClick={() => setDashView('table')}
+                      >
+                        List
+                      </button>
+                    </div>
+                  )}
+                  {isLead && (
+                    <button type="button" className="btn btn-secondary" onClick={() => setRoute('team')}>
+                      Coverage Rules
+                    </button>
+                  )}
+                  {roster && (
+                    <button type="button" className="btn btn-secondary" onClick={() => setShowExportModal(true)}>
+                      Export
+                    </button>
+                  )}
+                  {isLead && (
+                    <button type="button" className="btn" disabled={swapsForMonth.length > 0} onClick={() => setShowGenerateModal(true)} title={swapsForMonth.length > 0 ? 'This month has swap history that must be preserved' : undefined}>
+                      {roster ? 'Regenerate Rota' : 'Generate Rota'}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* KPI Strip */}
+              <div className="kpi-grid">
+                <div className={`kpi-card ${roster && roster.unfilled > 0 ? 'kpi-warn' : ''}`}>
+                  <div className="kpi-label">Coverage</div>
+                  <div className="kpi-value tabular">{coveragePct}</div>
+                  <div className="kpi-sub">
+                    {roster ? `${roster.unfilled} gaps across ${totalDays} days` : 'Awaiting generation'}
+                  </div>
+                </div>
+                <div className="kpi-card">
+                  <div className="kpi-label">Fairness Spread</div>
+                  <div className="kpi-value tabular">{spread === '—' ? '—' : `±${spread} shifts`}</div>
+                  <div className="kpi-sub">Min–max delta across {activeEngineers.length} active engineers</div>
+                </div>
+                <div className="kpi-card">
+                  <div className="kpi-label">Scheduled Shifts</div>
+                  <div className="kpi-value tabular">{roster ? totalShifts : '—'}</div>
+                  <div className="kpi-sub">Nager.Date + regional fallback</div>
+                </div>
+                <div className="kpi-card">
+                  <div className="kpi-label">Unsocial Hours</div>
+                  <div className="kpi-value tabular">{unsocialPct}</div>
+                  <div className="kpi-sub">22:00–07:00 local minimized</div>
+                </div>
               </div>
 
               {!roster ? (
                 <div className="empty">
-                  <h3>No rota generated for {month}</h3>
+                  <h3>No rota generated for {formatMonthLabel(month)}</h3>
                   <p>
                     {isLead
-                      ? 'Set your daily coverage window and team members to generate this month’s schedule.'
-                      : 'The team lead has not generated this month’s schedule yet.'}
+                      ? 'Click Generate Rota to build a fair, holiday-aware schedule for your global team.'
+                      : 'Your team lead has not published this month’s rota yet.'}
                   </p>
                   {isLead && (
                     <button
                       type="button"
                       className="btn"
-                      style={{ marginTop: 14 }}
-                      onClick={() => setTab('plan')}
+                      style={{ marginTop: 12 }}
+                      onClick={() => setShowGenerateModal(true)}
                     >
-                      Configure coverage
+                      Generate Rota
                     </button>
                   )}
                 </div>
               ) : (
-                <>
-                  <div className="filter-bar">
-                    <div className="filter-pills">
-                      {(
-                        [
-                          ['all', 'All shifts'],
-                          ...(!isLead ? [['mine', 'My shifts']] : []),
-                          ['unfilled', `Unfilled (${roster.unfilled})`],
-                          ['weekend', 'Weekends'],
-                          ['night', 'Nights'],
-                        ] as [ShiftFilter, string][]
-                      ).map(([key, label]) => (
+                <div className="dash-grid">
+                  {/* Left: Matrix or List */}
+                  <div className="card">
+                    <div className="card-header">
+                      <span className="card-title">
+                        {dashView === 'matrix'
+                          ? 'Monthly Shift Matrix · engineer local dates (click a shift for its reason)'
+                          : 'Monthly Shift List'}
+                      </span>
+                      <div className="legend">
+                        <span className="legend-item"><span className="swatch swatch-p" /> P Primary</span>
+                        <span className="legend-item"><span className="swatch swatch-n" /> N Night</span>
+                        <span className="legend-item"><span className="swatch swatch-hol" /> HOL</span>
+                        <span className="legend-item"><span className="swatch swatch-open" /> ! Unfilled</span>
+                      </div>
+                    </div>
+
+                    {dashView === 'matrix' ? (
+                      <div className="matrix-wrap">
+                        <table className="matrix-table tabular">
+                          <thead>
+                            <tr>
+                              <th className="matrix-sticky">Engineer / TZ</th>
+                              {Array.from({ length: totalDays }, (_, i) => {
+                                const d = i + 1;
+                                return (
+                                  <th key={d} className={isWeekendDay(month, d) ? 'wknd' : ''}>
+                                    {d}
+                                  </th>
+                                );
+                              })}
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {unfilledShifts.length > 0 && !selectedEngineerId && (
+                              <>
+                                <tr className="region-divider">
+                                  <td colSpan={totalDays + 1}>Open Coverage Gaps</td>
+                                </tr>
+                                <tr>
+                                  <td className="matrix-sticky">
+                                    <b>Unfilled Slots</b>
+                                    <div style={{ fontSize: 10, color: '#b91c1c' }}>
+                                      {unfilledShifts.length} slot(s) need cover
+                                    </div>
+                                  </td>
+                                  {Array.from({ length: totalDays }, (_, i) => {
+                                    const d = i + 1;
+                                    const gap = unfilledShifts.find(
+                                      (s) => dayOfMonthInZone(s.startsAt, month, roster.coverage.timezone) === d,
+                                    );
+                                    return (
+                                      <td key={d} style={{ padding: 2, textAlign: 'center' }}>
+                                        {gap ? (
+                                          <button
+                                            type="button"
+                                            className="matrix-cell-btn cell-open"
+                                            onClick={() => setWhyShift({ shift: gap, member: null })}
+                                          >
+                                            !
+                                          </button>
+                                        ) : (
+                                          <span style={{ color: '#e4e4e7' }}>·</span>
+                                        )}
+                                      </td>
+                                    );
+                                  })}
+                                </tr>
+                              </>
+                            )}
+
+                            {regionsOrder.map((reg) => {
+                              const group = visibleEngineers.filter((eng) => regionOf(eng.country) === reg);
+                              if (!group.length) return null;
+                              return [
+                                <tr key={`reg-${reg}`} className="region-divider">
+                                  <td colSpan={totalDays + 1}>{reg}</td>
+                                </tr>,
+                                ...group.map((member) => (
+                                  <tr key={member.id}>
+                                    <td className="matrix-sticky">
+                                      <div style={{ fontWeight: 500 }}>
+                                        {member.name} {member.id === me.id ? '(You)' : ''}
+                                      </div>
+                                      <div style={{ fontSize: 10, color: '#71717a' }}>
+                                        {member.country} · {member.timezone}
+                                      </div>
+                                    </td>
+                                    {Array.from({ length: totalDays }, (_, i) => {
+                                      const day = i + 1;
+                                      const isoDay = `${month}-${String(day).padStart(2, '0')}`;
+                                      const shift = roster.shifts.find(
+                                        (s) =>
+                                          s.memberId === member.id &&
+                                          dayOfMonthInZone(s.startsAt, month, member.timezone) === day,
+                                      );
+                                      const isHoliday = roster.holidays[member.id]?.includes(isoDay);
+                                      let code = '·';
+                                      let cls = 'cell-off';
+                                      if (shift) {
+                                        const night = isLocalNight(shift.startsAt, shift.endsAt, member.timezone);
+                                        code = night ? 'N' : 'P';
+                                        cls = night ? 'cell-n' : 'cell-p';
+                                      } else if (isHoliday) {
+                                        code = 'HOL';
+                                        cls = 'cell-hol';
+                                      }
+
+                                      return (
+                                        <td key={day} style={{ padding: 2, textAlign: 'center' }}>
+                                          {shift ? (
+                                            <button
+                                              type="button"
+                                              className={`matrix-cell-btn ${cls}`}
+                                              title={`${member.name} · Day ${day} · ${code}`}
+                                              onClick={() => setWhyShift({ shift, member })}
+                                            >
+                                              {code}
+                                            </button>
+                                          ) : (
+                                            <span className={`matrix-cell-btn ${cls}`}>{code}</span>
+                                          )}
+                                        </td>
+                                      );
+                                    })}
+                                  </tr>
+                                )),
+                              ];
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    ) : (
+                      <div className="matrix-wrap">
+                        <table className="data-table tabular">
+                          <thead>
+                            <tr>
+                              <th>Start ({displayZone})</th>
+                              <th>End ({displayZone})</th>
+                              <th>Engineer</th>
+                              <th>Engineer Local</th>
+                              <th>Why Assigned</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {roster.shifts
+                              .filter((s) => !selectedEngineerId || s.memberId === selectedEngineerId)
+                              .map((s) => {
+                                const member = s.memberId ? byId.get(s.memberId) ?? null : null;
+                                return (
+                                  <tr
+                                    key={s.id}
+                                    style={{ cursor: 'pointer' }}
+                                    onClick={() => setWhyShift({ shift: s, member })}
+                                  >
+                                    <td>{formatDateTime(s.startsAt, displayZone)}</td>
+                                    <td>{formatDateTime(s.endsAt, displayZone)}</td>
+                                    <td>
+                                      <b>{member?.name || 'Unfilled'}</b>
+                                    </td>
+                                    <td className="muted">
+                                      {member
+                                        ? `${formatDateTime(s.startsAt, member.timezone)} (${member.timezone})`
+                                        : '—'}
+                                    </td>
+                                    <td className="muted">{s.reason}</td>
+                                  </tr>
+                                );
+                              })}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Right Rail: Team Load */}
+                  <div className="card card-pad">
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        marginBottom: 10,
+                      }}
+                    >
+                      <span className="card-title">Team Load</span>
+                      {selectedEngineerId ? (
                         <button
-                          key={key}
                           type="button"
-                          className={`filter-pill ${filter === key ? 'active' : ''}`}
-                          onClick={() => setFilter(key)}
+                          className="signout-link"
+                          style={{ margin: 0 }}
+                          onClick={() => setSelectedEngineerId(null)}
                         >
-                          {label}
+                          Clear filter
+                        </button>
+                      ) : (
+                        <span style={{ fontSize: 11, color: '#71717a' }}>Click to filter</span>
+                      )}
+                    </div>
+
+                    <div className="load-list">
+                      {engineerLoads.map((l) => {
+                        const eng = byId.get(l.memberId);
+                        const pct = Math.round((l.weightedLoad / maxLoad) * 100);
+                        const active = selectedEngineerId === l.memberId;
+                        return (
+                          <button
+                            key={l.memberId}
+                            type="button"
+                            className={`load-item ${active ? 'active' : ''}`}
+                            onClick={() =>
+                              setSelectedEngineerId(active ? null : l.memberId)
+                            }
+                          >
+                            <div className="load-top">
+                              <span>{l.name}</span>
+                              <span className="tabular muted">{l.shifts} shifts</span>
+                            </div>
+                            <div className="load-track">
+                              <div className="load-fill" style={{ width: `${pct}%` }} />
+                            </div>
+                            <div className="load-meta tabular">
+                              <span>
+                                {eng ? `${regionOf(eng.country)} (${holidaySourceOf(eng.country)})` : '—'}
+                              </span>
+                              <span>
+                                {l.weekendShifts} wknd · {l.nightShifts} night · {l.weightedLoad.toFixed(1)}
+                              </span>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+
+          {/* WEB / 03 TEAM & COVERAGE */}
+          {route === 'team' && isLead && (
+            <>
+              <div className="page-header">
+                <div>
+                  <h1>Team &amp; Coverage Rules</h1>
+                  <p>
+                    Manage engineers, IANA timezones, Nager.Date vs. fallback holidays, and daily coverage windows.
+                  </p>
+                </div>
+                <button type="button" className="btn" onClick={() => openMemberForm()}>
+                  + Add Member
+                </button>
+              </div>
+
+              <div className="team-grid">
+                <div className="card">
+                  <div className="card-header">
+                    <div className="filter-pills">
+                      {['ALL', 'India', 'Gulf', 'Europe', 'US'].map((r) => (
+                        <button
+                          key={r}
+                          type="button"
+                          className={`filter-pill ${teamRegionFilter === r ? 'active' : ''}`}
+                          onClick={() => setTeamRegionFilter(r)}
+                        >
+                          {r}
                         </button>
                       ))}
                     </div>
-                    <div className="filter-controls">
-                      <select
-                        className="filter-select"
-                        aria-label="Filter by engineer"
-                        value={engineerFilter}
-                        onChange={(e) => setEngineerFilter(e.target.value)}
-                      >
-                        <option value="all">All engineers</option>
-                        {engineers.map((eng) => (
-                          <option key={eng.id} value={eng.id}>
-                            {eng.name}
-                          </option>
-                        ))}
-                      </select>
-                      <input
-                        type="search"
-                        className="filter-input"
-                        placeholder="Search reason or name…"
-                        value={searchQuery}
-                        onChange={(e) => setSearchQuery(e.target.value)}
-                      />
-                    </div>
+                    <input
+                      className="input-sm"
+                      placeholder="Search engineer, TZ…"
+                      value={teamSearch}
+                      onChange={(e) => setTeamSearch(e.target.value)}
+                    />
                   </div>
-
-                  <div className="table-wrap">
-                    <table>
+                  <div className="matrix-wrap">
+                    <table className="data-table">
                       <thead>
                         <tr>
-                          <th>Start ({displayZone})</th>
-                          <th>End ({displayZone})</th>
                           <th>Engineer</th>
-                          <th>Engineer local time</th>
-                          <th>Why assigned</th>
-                          {!isLead && <th>Action</th>}
+                          <th>Timezone</th>
+                          <th>Holiday Source</th>
+                          <th>Manual Holidays</th>
+                          <th>Status</th>
+                          <th>Actions</th>
                         </tr>
                       </thead>
                       <tbody>
-                        {filteredShifts.length === 0 ? (
-                          <tr>
-                            <td
-                              colSpan={isLead ? 5 : 6}
-                              style={{ textAlign: 'center', padding: 28 }}
-                            >
-                              <span className="muted">
-                                No shifts match the current filter.
-                              </span>
-                            </td>
-                          </tr>
-                        ) : (
-                          filteredShifts.map((s) => {
-                            const member = s.memberId
-                              ? byId.get(s.memberId)
-                              : null;
-                            const weekend = member
-                              ? isLocalWeekend(s.startsAt, member.timezone)
-                              : false;
-                            const night = member
-                              ? isLocalNight(
-                                  s.startsAt,
-                                  s.endsAt,
-                                  member.timezone,
-                                )
-                              : false;
-                            const isMine = s.memberId === me.id;
-                            const isFuture =
-                              new Date(s.startsAt).getTime() > Date.now();
-                            const hasPending = pendingSwaps.some(
-                              (sw) => sw.shiftId === s.id,
-                            );
-                            const isSwappingThis = swapShiftId === s.id;
-
-                            return (
-                              <tr
-                                key={s.id}
-                                className={`${!member ? 'unfilled' : ''} ${isMine ? 'mine' : ''}`}
-                              >
-                                <td className="tabular">
-                                  {formatDateTime(s.startsAt, displayZone)}
-                                </td>
-                                <td className="tabular">
-                                  {formatDateTime(s.endsAt, displayZone)}
-                                </td>
-                                <td>
-                                  <b>{member?.name || 'Unfilled'}</b>
-                                  <div className="badges-row">
-                                    {!member && (
-                                      <span className="badge badge-warn">
-                                        Needs cover
-                                      </span>
-                                    )}
-                                    {isMine && (
-                                      <span className="badge badge-ok">
-                                        You
-                                      </span>
-                                    )}
-                                    {weekend && (
-                                      <span className="badge badge-weekend">
-                                        Weekend
-                                      </span>
-                                    )}
-                                    {night && (
-                                      <span className="badge badge-night">
-                                        Night
-                                      </span>
-                                    )}
-                                    {hasPending && (
-                                      <span className="badge badge-warn">
-                                        Swap pending
-                                      </span>
-                                    )}
-                                  </div>
-                                </td>
-                                <td className="tabular">
-                                  {member ? (
-                                    <>
-                                      <div>
-                                        {formatDateTime(
-                                          s.startsAt,
-                                          member.timezone,
-                                        )}{' '}
-                                        –{' '}
-                                        {formatDateTime(
-                                          s.endsAt,
-                                          member.timezone,
-                                        )}
-                                      </div>
-                                      <small className="muted">
-                                        {member.timezone}
-                                      </small>
-                                    </>
-                                  ) : (
-                                    '—'
-                                  )}
-                                </td>
-                                <td className="reason">{s.reason}</td>
-                                {!isLead && (
-                                  <td>
-                                    {isMine && isFuture && !hasPending && (
-                                      <button
-                                        type="button"
-                                        className="btn btn-secondary btn-sm"
-                                        onClick={() =>
-                                          isSwappingThis
-                                            ? setSwapShiftId(null)
-                                            : openSwapPreview(s.id, '')
-                                        }
-                                      >
-                                        {isSwappingThis ? 'Close' : 'Swap'}
-                                      </button>
-                                    )}
-                                    {isSwappingThis && (
-                                      <div className="swap-preview-box">
-                                        <label
-                                          className="field"
-                                          style={{ marginBottom: 8 }}
-                                        >
-                                          Hand over to
-                                          <select
-                                            value={swapRecipientId}
-                                            onChange={(e) =>
-                                              openSwapPreview(
-                                                s.id,
-                                                e.target.value,
-                                              )
-                                            }
-                                          >
-                                            <option value="">
-                                              Choose engineer…
-                                            </option>
-                                            {engineers
-                                              .filter((eng) => eng.id !== me.id)
-                                              .map((eng) => (
-                                                <option
-                                                  key={eng.id}
-                                                  value={eng.id}
-                                                >
-                                                  {eng.name} ({eng.timezone})
-                                                </option>
-                                              ))}
-                                          </select>
-                                        </label>
-                                        {swapError && (
-                                          <div className="notice error">
-                                            {swapError}
-                                          </div>
-                                        )}
-                                        {swapPreview && (
-                                          <>
-                                            <h4>Effect before sending</h4>
-                                            <div className="swap-deltas tabular">
-                                              <div>
-                                                Open coverage:{' '}
-                                                {swapPreview.coverage.before} →{' '}
-                                                <b>
-                                                  {swapPreview.coverage.after}
-                                                </b>
-                                              </div>
-                                              {swapPreview.after
-                                                .filter(
-                                                  (l) =>
-                                                    l.memberId === me.id ||
-                                                    l.memberId ===
-                                                      swapRecipientId,
-                                                )
-                                                .map((l) => {
-                                                  const before =
-                                                    swapPreview.before.find(
-                                                      (b) =>
-                                                        b.memberId ===
-                                                        l.memberId,
-                                                    )!;
-                                                  return (
-                                                    <div key={l.memberId}>
-                                                      {l.name}:{' '}
-                                                      {before.weightedLoad.toFixed(
-                                                        1,
-                                                      )}{' '}
-                                                      →{' '}
-                                                      <b>
-                                                        {l.weightedLoad.toFixed(
-                                                          1,
-                                                        )}
-                                                      </b>{' '}
-                                                      load
-                                                    </div>
-                                                  );
-                                                })}
-                                            </div>
-                                            <button
-                                              type="button"
-                                              className="btn btn-sm"
-                                              disabled={busy}
-                                              onClick={submitSwap}
-                                            >
-                                              {busy
-                                                ? 'Sending…'
-                                                : 'Send swap request'}
-                                            </button>
-                                          </>
-                                        )}
-                                      </div>
-                                    )}
-                                  </td>
-                                )}
-                              </tr>
-                            );
-                          })
+                        {filteredTeam.map((m) => {
+                          const src = holidaySourceOf(m.country);
+                          return (
+                            <tr key={m.id}>
+                              <td>
+                                <b>{m.name}</b>
+                                <div className="muted" style={{ fontSize: 11 }}>{m.email}</div>
+                              </td>
+                              <td className="tabular">
+                                <div>{m.timezone}</div>
+                                <div className="muted" style={{ fontSize: 11 }}>
+                                  {m.country} · {regionOf(m.country)}
+                                </div>
+                              </td>
+                              <td>
+                                <span
+                                  className={`pill ${
+                                    src === 'Nager.Date' ? 'pill-emerald' : 'pill-amber'
+                                  }`}
+                                >
+                                  {src}
+                                </span>
+                              </td>
+                              <td className="tabular muted">
+                                {m.manualHolidays.length > 0 ? m.manualHolidays.join(', ') : 'None'}
+                              </td>
+                              <td><span className={`pill ${m.active ? 'pill-emerald' : 'pill-amber'}`}>{m.active ? 'Active' : 'Inactive'}</span></td>
+                              <td>
+                                <div className="header-actions">
+                                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => openMemberForm(m)}>Edit</button>
+                                  <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={() => changeMemberStatus(m)}>{m.active ? 'Disable' : 'Enable'}</button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                        {filteredTeam.length === 0 && (
+                          <tr><td colSpan={6} className="muted">No engineers match this filter.</td></tr>
                         )}
                       </tbody>
                     </table>
                   </div>
-                </>
-              )}
-            </section>
-          </>
-        )}
-
-        {tab === 'plan' && isLead && (
-          <div className="columns">
-            <section className="panel">
-              <div className="section-heading">
-                <div>
-                  <p className="eyebrow">01 / COVERAGE</p>
-                  <h2>Daily coverage window</h2>
                 </div>
-              </div>
-              <p className="muted">
-                Choose a quick preset or set custom hours in the coverage
-                timezone. A lower end hour crosses midnight into the next day.
-              </p>
 
-              <div className="preset-row">
-                {COVERAGE_PRESETS.map((p) => {
-                  const active =
-                    coverage.startHour === p.startHour &&
-                    coverage.endHour === p.endHour &&
-                    coverage.shiftHours === p.shiftHours;
-                  return (
-                    <button
-                      key={p.label}
-                      type="button"
-                      className={`preset-chip ${active ? 'active' : ''}`}
-                      onClick={() =>
-                        setCoverage({
-                          startHour: p.startHour,
-                          endHour: p.endHour,
-                          shiftHours: p.shiftHours,
-                        })
-                      }
-                    >
-                      {p.label}
-                    </button>
-                  );
-                })}
-              </div>
-
-              <form onSubmit={generateRota}>
-                <label className="field">
-                  Coverage time zone (IANA)
-                  <input
-                    list="tz-options"
-                    value={zone}
-                    onChange={(e) => setZone(e.target.value)}
-                    placeholder="Europe/London"
-                    required
-                  />
-                  <datalist id="tz-options">
-                    <option value="UTC" />
-                    {REGION_PRESETS.map((r) => (
-                      <option key={r.timezone} value={r.timezone}>
-                        {r.label}
-                      </option>
+                <form className="card card-pad" onSubmit={generateRota}>
+                  <h2 style={{ margin: '0 0 10px', fontSize: 14, fontWeight: 600 }}>
+                    Coverage Slot Rules
+                  </h2>
+                  <div className="filter-pills" style={{ marginBottom: 12 }}>
+                    {COVERAGE_PRESETS.map((p) => (
+                      <button
+                        key={p.label}
+                        type="button"
+                        className={`filter-pill ${
+                          coverage.startHour === p.startHour &&
+                          coverage.endHour === p.endHour &&
+                          coverage.shiftHours === p.shiftHours
+                            ? 'active'
+                            : ''
+                        }`}
+                        onClick={() =>
+                          setCoverage({
+                            startHour: p.startHour,
+                            endHour: p.endHour,
+                            shiftHours: p.shiftHours,
+                          })
+                        }
+                      >
+                        {p.label}
+                      </button>
                     ))}
-                  </datalist>
-                </label>
-
-                <div className="form-row">
+                  </div>
                   <label className="field">
-                    From hour ({formatHour(coverage.startHour)})
+                    Coverage Timezone (IANA)
                     <input
-                      type="number"
-                      min="0"
-                      max="23"
-                      value={coverage.startHour}
-                      onChange={(e) =>
-                        setCoverage({
-                          ...coverage,
-                          startHour: Number(e.target.value),
-                        })
-                      }
+                      list="tz-list"
+                      value={zone}
+                      onChange={(e) => setZone(e.target.value)}
+                      required
                     />
+                    <datalist id="tz-list">
+                      <option value="UTC" />
+                      {REGION_PRESETS.map((r) => (
+                        <option key={r.timezone} value={r.timezone}>
+                          {r.label}
+                        </option>
+                      ))}
+                    </datalist>
                   </label>
+                  <div className="form-row">
+                    <label className="field">
+                      Start Hour
+                      <input
+                        type="number"
+                        min="0"
+                        max="23"
+                        value={coverage.startHour}
+                        onChange={(e) =>
+                          setCoverage({ ...coverage, startHour: Number(e.target.value) })
+                        }
+                      />
+                    </label>
+                    <label className="field">
+                      End Hour
+                      <input
+                        type="number"
+                        min="0"
+                        max="24"
+                        value={coverage.endHour}
+                        onChange={(e) =>
+                          setCoverage({ ...coverage, endHour: Number(e.target.value) })
+                        }
+                      />
+                    </label>
+                  </div>
                   <label className="field">
-                    To hour ({formatHour(coverage.endHour)}
-                    {crossesMidnight ? ' +1d' : ''})
-                    <input
-                      type="number"
-                      min="0"
-                      max="24"
-                      value={coverage.endHour}
-                      onChange={(e) =>
-                        setCoverage({
-                          ...coverage,
-                          endHour: Number(e.target.value),
-                        })
-                      }
-                    />
-                  </label>
-                  <label className="field">
-                    Shift length (hrs)
+                    Shift Length (hrs)
                     <input
                       type="number"
                       min="1"
                       max="12"
                       value={coverage.shiftHours}
                       onChange={(e) =>
-                        setCoverage({
-                          ...coverage,
-                          shiftHours: Number(e.target.value),
-                        })
+                        setCoverage({ ...coverage, shiftHours: Number(e.target.value) })
                       }
                     />
                   </label>
-                </div>
+                  <button
+                    className="btn btn-full"
+                    disabled={busy || swapsForMonth.length > 0}
+                  >
+                    {busy ? 'Generating…' : `Generate ${formatMonthLabel(month)}`}
+                  </button>
+                  {swapsForMonth.length > 0 && (
+                    <p className="field-hint" style={{ color: '#92400e', marginTop: 8 }}>
+                      This month has {swapsForMonth.length} swap record(s). Its rota cannot be regenerated without erasing the audit log.
+                    </p>
+                  )}
+                </form>
+              </div>
+            </>
+          )}
 
-                <div className="coverage-summary tabular">
-                  <span>
-                    Window:{' '}
-                    <b>
-                      {formatHour(coverage.startHour)} –{' '}
-                      {formatHour(coverage.endHour)}
-                      {crossesMidnight ? ' (+1 day)' : ''}
-                    </b>
-                  </span>
-                  <span>
-                    <b>{slotsPerDay}</b> shifts/day ·{' '}
-                    <b>{estimatedMonthlySlots}</b> shifts in {month}
-                  </span>
-                </div>
-
-                <button
-                  className="btn btn-full"
-                  disabled={busy || pendingSwaps.length > 0}
-                >
-                  {busy
-                    ? 'Generating schedule…'
-                    : roster
-                      ? `Regenerate ${month} rota`
-                      : `Generate ${month} rota`}
-                </button>
-              </form>
-            </section>
-
-            <section className="panel">
-              <div className="section-heading">
+          {/* WEB / 04 SWAPS & AUDIT */}
+          {route === 'swaps' && (
+            <>
+              <div className="page-header">
                 <div>
-                  <p className="eyebrow">02 / PEOPLE</p>
-                  <h2>On-call team</h2>
+                  <h1>Swaps &amp; Audit Log</h1>
+                  <p>
+                    Peer swaps commit only after target engineer acceptance; all swaps are logged with timestamps.
+                  </p>
                 </div>
-                <span className="count-pill">{engineers.length} engineers</span>
+                <button type="button" className="btn btn-secondary" disabled={swaps.length === 0} onClick={exportSwapAudit}>
+                  Export CSV
+                </button>
               </div>
 
-              <div className="people-list">
-                {engineers.map((m) => (
-                  <div className="person" key={m.id}>
-                    <span className="avatar">{m.name[0]}</span>
-                    <div>
-                      <b>{m.name}</b>
-                      <small>
-                        {m.country} · {m.timezone}
-                        {m.manualHolidays.length > 0
-                          ? ` · ${m.manualHolidays.length} manual holiday(s)`
-                          : ''}
-                      </small>
-                    </div>
-                    <span className="person-time" title="Current local time">
-                      {formatClock(m.timezone)}
-                    </span>
-                  </div>
+              <div className="filter-pills" style={{ marginBottom: 14 }}>
+                {(['ALL', 'pending', 'accepted', 'declined'] as const).map((f) => (
+                  <button
+                    key={f}
+                    type="button"
+                    className={`filter-pill ${swapFilter === f ? 'active' : ''}`}
+                    onClick={() => setSwapFilter(f)}
+                  >
+                    {f === 'ALL' ? 'All' : f.charAt(0).toUpperCase() + f.slice(1)}
+                  </button>
                 ))}
               </div>
 
-              <details>
-                <summary>+ Add engineer</summary>
-                <form className="member-form" onSubmit={addMember}>
-                  <label className="field">
-                    Region preset
-                    <select
-                      value=""
-                      onChange={(e) => {
-                        const preset = REGION_PRESETS.find(
-                          (r) => r.timezone === e.target.value,
-                        );
-                        if (preset) {
-                          setMemberForm({
-                            ...memberForm,
-                            timezone: preset.timezone,
-                            country: preset.country,
-                          });
-                        }
-                      }}
-                    >
-                      <option value="">
-                        Choose a common region or enter manually below…
-                      </option>
-                      {REGION_PRESETS.map((r) => (
-                        <option key={r.timezone} value={r.timezone}>
-                          {r.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <div className="form-row">
-                    <label className="field">
-                      Full name
-                      <input
-                        required
-                        value={memberForm.name}
-                        onChange={(e) =>
-                          setMemberForm({ ...memberForm, name: e.target.value })
-                        }
-                        placeholder="Priya Nair"
-                      />
-                    </label>
-                    <label className="field">
-                      Email
-                      <input
-                        required
-                        type="email"
-                        value={memberForm.email}
-                        onChange={(e) =>
-                          setMemberForm({
-                            ...memberForm,
-                            email: e.target.value,
-                          })
-                        }
-                        placeholder="priya@company.com"
-                      />
-                    </label>
-                  </div>
-                  <label className="field">
-                    Temporary password
-                    <input
-                      required
-                      type="password"
-                      minLength={12}
-                      value={memberForm.password}
-                      onChange={(e) =>
-                        setMemberForm({
-                          ...memberForm,
-                          password: e.target.value,
-                        })
-                      }
-                      placeholder="Minimum 12 characters"
-                    />
-                  </label>
-                  <div className="form-row">
-                    <label className="field">
-                      Time zone (IANA)
-                      <input
-                        required
-                        value={memberForm.timezone}
-                        onChange={(e) =>
-                          setMemberForm({
-                            ...memberForm,
-                            timezone: e.target.value,
-                          })
-                        }
-                      />
-                    </label>
-                    <label className="field">
-                      Country (ISO-2)
-                      <input
-                        required
-                        maxLength={2}
-                        value={memberForm.country}
-                        onChange={(e) =>
-                          setMemberForm({
-                            ...memberForm,
-                            country: e.target.value,
-                          })
-                        }
-                      />
-                    </label>
-                  </div>
-                  <label className="field">
-                    Manual holidays (optional)
-                    <input
-                      value={memberForm.manualHolidays}
-                      onChange={(e) =>
-                        setMemberForm({
-                          ...memberForm,
-                          manualHolidays: e.target.value,
-                        })
-                      }
-                      placeholder="2026-11-08, 2026-12-25"
-                    />
-                    <span className="field-hint">
-                      Comma-separated YYYY-MM-DD dates for regional holidays.
-                    </span>
-                  </label>
-                  <button className="btn btn-full" disabled={busy}>
-                    {busy ? 'Adding…' : 'Add engineer'}
-                  </button>
-                </form>
-              </details>
-            </section>
-          </div>
-        )}
-
-        {tab === 'swaps' && (
-          <div className="swap-grid">
-            {incomingSwaps.length > 0 && (
-              <section className="panel">
-                <div className="section-heading">
-                  <div>
-                    <p className="eyebrow">ACTION REQUIRED</p>
-                    <h2>Incoming handover requests</h2>
-                  </div>
-                </div>
-                <div className="swap-grid">
-                  {incomingSwaps.map((s) => (
-                    <div key={s.id} className="swap-item">
-                      <div>
-                        <b className="tabular">
-                          {formatDateTime(s.startsAt, displayZone)} –{' '}
-                          {formatDateTime(s.endsAt, displayZone)}
-                        </b>
-                        <div
-                          className="muted"
-                          style={{ fontSize: 12, marginTop: 4 }}
-                        >
-                          Requested by {s.fromName}
-                        </div>
-                      </div>
-                      <div className="swap-actions">
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          disabled={busy}
-                          onClick={() => respondSwap(s.id, true)}
-                        >
-                          Accept
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-sm"
-                          disabled={busy}
-                          onClick={() => respondSwap(s.id, false)}
-                        >
-                          Decline
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </section>
-            )}
-
-            <section className="panel">
-              <div className="section-heading">
-                <div>
-                  <p className="eyebrow">ACTIVITY</p>
-                  <h2>{isLead ? 'Team swap requests' : 'Your swap history'}</h2>
-                </div>
-                <span className="count-pill">{swaps.length} total</span>
-              </div>
-
-              {swaps.length === 0 ? (
+              {filteredSwaps.length === 0 ? (
                 <div className="empty">
-                  <h3>No swap requests yet</h3>
+                  <h3>No swap requests</h3>
                   <p>
                     {isLead
-                      ? 'Engineers can request shift handovers from the mobile app or web.'
-                      : 'Open the Rota & Fairness tab and click Swap on any of your upcoming shifts.'}
+                      ? 'Engineers can request shift handovers from mobile or the web dashboard.'
+                      : 'Click any of your future shifts on the Dashboard matrix to request a handover.'}
                   </p>
                 </div>
               ) : (
-                <div className="swap-grid">
-                  {swaps.map((s) => (
-                    <div key={s.id} className="swap-item">
+                <div className="swap-list">
+                  {filteredSwaps.map((s) => (
+                    <div key={s.id} className="swap-card">
                       <div>
-                        <b className="tabular">
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                          <b>
+                            {s.fromName} → {s.toName}
+                          </b>
+                          <span
+                            className={`pill ${
+                              s.status === 'accepted'
+                                ? 'pill-emerald'
+                                : s.status === 'declined'
+                                  ? 'pill-rose'
+                                  : 'pill-amber'
+                            }`}
+                          >
+                            {s.status}
+                          </span>
+                        </div>
+                        <div className="muted tabular" style={{ marginTop: 4 }}>
                           {formatDateTime(s.startsAt, displayZone)} –{' '}
-                          {formatDateTime(s.endsAt, displayZone)}
-                        </b>
-                        <div
-                          className="muted"
-                          style={{ fontSize: 12, marginTop: 4 }}
-                        >
-                          {s.fromName} → {s.toName}
+                          {formatTimeOnly(s.endsAt, displayZone)} ({displayZone})
                         </div>
                       </div>
-                      <span
-                        className={`badge ${
-                          s.status === 'accepted'
-                            ? 'badge-ok'
-                            : s.status === 'declined'
-                              ? 'badge-err'
-                              : 'badge-warn'
-                        }`}
-                      >
-                        {s.status}
-                      </span>
+                      <div className="header-actions">
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => setDrawerSwap(s)}
+                        >
+                          Details
+                        </button>
+                        {s.status === 'pending' && s.toUserId === me.id && (
+                          <>
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm"
+                              disabled={busy}
+                              onClick={() => respondSwap(s.id, false)}
+                            >
+                              Decline
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              disabled={busy}
+                              onClick={() => respondSwap(s.id, true)}
+                            >
+                              Accept
+                            </button>
+                          </>
+                        )}
+                      </div>
                     </div>
                   ))}
                 </div>
               )}
-              {outgoingSwaps.length > 0 && (
-                <p
-                  className="muted"
-                  style={{ fontSize: 12, marginTop: 12, marginBottom: 0 }}
-                >
-                  Shifts only change ownership after the receiving engineer
-                  accepts.
-                </p>
+
+              <div className="card" style={{ marginTop: 16 }}>
+                <div className="card-header">
+                  <span className="card-title">Swap History Log</span>
+                  <span className="muted">{swaps.length} records</span>
+                </div>
+                <div className="matrix-wrap">
+                  <table className="data-table tabular">
+                    <thead>
+                      <tr>
+                        <th>Requested</th>
+                        <th>Resolved</th>
+                        <th>From</th>
+                        <th>To</th>
+                        <th>Shift ({displayZone})</th>
+                        <th>Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {swaps.map((s) => (
+                        <tr key={s.id}>
+                          <td className="muted">{formatDateTime(s.createdAt, displayZone)}</td>
+                          <td className="muted">{s.resolvedAt ? formatDateTime(s.resolvedAt, displayZone) : 'Pending'}</td>
+                          <td>{s.fromName}</td>
+                          <td>{s.toName}</td>
+                          <td>{formatDateTime(s.startsAt, displayZone)}</td>
+                          <td>
+                            <span
+                              className={`pill ${
+                                s.status === 'accepted'
+                                  ? 'pill-emerald'
+                                  : s.status === 'declined'
+                                    ? 'pill-rose'
+                                    : 'pill-amber'
+                              }`}
+                            >
+                              {s.status}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </>
+          )}
+
+          {/* WEB / 05 ANALYTICS */}
+          {route === 'analytics' && (
+            <>
+              <div className="page-header">
+                <div>
+                  <h1>Fairness &amp; Load Analytics</h1>
+                  <p>
+                    Real month-by-month load spread and unsocial hours. Select a month to inspect its rota.
+                  </p>
+                </div>
+              </div>
+
+              <div className="analytics-grid" style={{ marginBottom: 16 }}>
+                {fairnessSeries.map((item) => (
+                  <button
+                    key={item.month}
+                    type="button"
+                    className={`card card-pad analytics-month ${item.month === month ? 'analytics-month-active' : ''}`}
+                    onClick={() => { setMonth(item.month); setRoute('dashboard'); }}
+                  >
+                    <span className="card-title">{formatMonthLabel(item.month)}</span>
+                    {item.generated ? (
+                      <>
+                        <strong className="analytics-value tabular">±{item.spread?.toFixed(1)} weighted shifts</strong>
+                        <span className="muted tabular">{item.coveragePct?.toFixed(0)}% coverage · {item.nightPct?.toFixed(1)}% night shifts</span>
+                      </>
+                    ) : (
+                      <span className="muted">No rota generated</span>
+                    )}
+                  </button>
+                ))}
+              </div>
+
+              {!roster ? (
+                <div className="empty">
+                  <h3>No analytics for {formatMonthLabel(month)}</h3>
+                  <p>Generate the monthly rota to inspect fairness metrics.</p>
+                </div>
+              ) : (
+                <>
+                  <h2 className="section-heading">Regional distribution · {formatMonthLabel(month)}</h2>
+                  <div className="analytics-regions">
+                  {['India', 'Gulf', 'Europe', 'US'].map((reg) => {
+                    const regLoads = engineerLoads.filter((l) => {
+                      const u = byId.get(l.memberId);
+                      return u && regionOf(u.country) === reg;
+                    });
+                    const regShifts = regLoads.reduce((a, b) => a + b.shifts, 0);
+                    const regWeekends = regLoads.reduce((a, b) => a + b.weekendShifts, 0);
+                    const regNights = regLoads.reduce((a, b) => a + b.nightShifts, 0);
+                    const pct = totalShifts > 0 ? Math.round((regShifts / totalShifts) * 100) : 0;
+                    return (
+                      <div key={reg} className="card card-pad">
+                        <div style={{ fontWeight: 600, fontSize: 13 }}>{reg}</div>
+                        <div style={{ fontSize: 24, fontWeight: 600, margin: '6px 0' }} className="tabular">
+                          {regShifts} shifts
+                        </div>
+                        <div className="muted tabular" style={{ fontSize: 12 }}>
+                          {regLoads.length} engineers · {regWeekends} weekends · {regNights} nights
+                        </div>
+                        <div className="load-track" style={{ marginTop: 10 }}>
+                          <div className="load-fill" style={{ width: `${pct}%` }} />
+                        </div>
+                      </div>
+                    );
+                  })}
+                  </div>
+                  <div className="card" style={{ marginTop: 16 }}>
+                    <div className="card-header"><span className="card-title">Engineer load</span><span className="muted">Weighted load includes weekends and nights</span></div>
+                    <div className="matrix-wrap">
+                      <table className="data-table tabular">
+                        <thead><tr><th>Engineer</th><th>Region</th><th>Shifts</th><th>Weekend</th><th>Night</th><th>Weighted Load</th></tr></thead>
+                        <tbody>
+                          {engineerLoads.map((item) => {
+                            const person = byId.get(item.memberId);
+                            return <tr key={item.memberId}>
+                              <td><b>{item.name}</b></td>
+                              <td>{person ? regionOf(person.country) : '—'}</td>
+                              <td>{item.shifts}</td><td>{item.weekendShifts}</td><td>{item.nightShifts}</td><td><b>{item.weightedLoad.toFixed(1)}</b></td>
+                            </tr>;
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </>
               )}
-            </section>
+            </>
+          )}
+
+          {/* WEB / 06 SETTINGS */}
+          {route === 'settings' && (
+            <div style={{ maxWidth: 820 }}>
+              <div className="page-header">
+                <div>
+                  <h1>Settings &amp; Holiday Cache</h1>
+                  <p>Inspect the external calendars used for eligibility and refresh the selected month.</p>
+                </div>
+              </div>
+              <div className="card" style={{ marginBottom: 16 }}>
+                <div className="card-header">
+                  <div><div className="card-title">Holiday calendars</div><div className="muted" style={{ fontSize: 11, marginTop: 3 }}>Cached for seven days. Refreshing does not change an existing rota.</div></div>
+                  {isLead && <button type="button" className="btn btn-sm" disabled={busy} onClick={refreshHolidays}>{busy ? 'Refreshing…' : `Refresh ${formatMonthLabel(month)}`}</button>}
+                </div>
+                {holidayCache.length === 0 ? (
+                  <div className="empty"><h3>No cached calendars</h3><p>Generate a rota or refresh this month to fetch public holidays.</p></div>
+                ) : (
+                  <div className="matrix-wrap"><table className="data-table tabular">
+                    <thead><tr><th>Country</th><th>Year</th><th>Last fetched</th><th>Status</th></tr></thead>
+                    <tbody>{holidayCache.map((item) => {
+                      const fresh = Date.now() - new Date(item.fetchedAt).getTime() < 7 * 86400_000;
+                      return <tr key={`${item.country}-${item.year}`}>
+                        <td><b>{item.country}</b></td><td>{item.year}</td><td>{formatDateTime(item.fetchedAt, displayZone)}</td>
+                        <td><span className={`pill ${fresh ? 'pill-emerald' : 'pill-amber'}`}>{fresh ? 'Fresh' : 'Expired'}</span></td>
+                      </tr>;
+                    })}</tbody>
+                  </table></div>
+                )}
+              </div>
+              <div className="card card-pad" style={{ display: 'grid', gap: 12, fontSize: 12 }}>
+                <div className="breakdown-row">
+                  <span>Primary Holiday Source</span>
+                  <b>Nager.Date v3 · server cache</b>
+                </div>
+                <div className="breakdown-row">
+                  <span>Regional Fallback (IN / AE)</span>
+                  <b>OpenWorkdays + Lead Manual Holidays</b>
+                </div>
+                <div className="breakdown-row">
+                  <span>Auth &amp; Session Storage</span>
+                  <b>Argon2id · HttpOnly SameSite Cookie / Expo SecureStore</b>
+                </div>
+                <div className="breakdown-row">
+                  <span>Your Browser Timezone</span>
+                  <b className="tabular">{viewerZone}</b>
+                </div>
+              </div>
+            </div>
+          )}
+        </main>
+      </div>
+
+      {/* SLIDE-OVER DRAWER: WHY THIS SHIFT */}
+      {whyShift && (
+        <div className="overlay-backdrop drawer-right" onClick={() => setWhyShift(null)}>
+          <div className="drawer-panel" onClick={(e) => e.stopPropagation()}>
+            <div>
+              <div className="drawer-head">
+                <div>
+                  <div className="drawer-eyebrow">Why This Shift</div>
+                  <h3 className="drawer-title">
+                    {whyShift.member ? whyShift.member.name : 'Unfilled Slot'}
+                  </h3>
+                  <p className="muted" style={{ fontSize: 12, margin: '4px 0 0' }}>
+                    {whyShift.member
+                      ? `${regionOf(whyShift.member.country)} (${whyShift.member.country}) · ${whyShift.member.timezone}`
+                      : 'No eligible engineer available'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => setWhyShift(null)}
+                >
+                  Close
+                </button>
+              </div>
+
+              <div className="kv-grid tabular">
+                <div className="kv-box">
+                  <small>Display Time ({displayZone})</small>
+                  <strong>
+                    {formatDateTime(whyShift.shift.startsAt, displayZone)} –{' '}
+                    {formatTimeOnly(whyShift.shift.endsAt, displayZone)}
+                  </strong>
+                </div>
+                <div className="kv-box">
+                  <small>Holiday Source</small>
+                  <strong>
+                    {whyShift.member ? holidaySourceOf(whyShift.member.country) : '—'}
+                  </strong>
+                </div>
+              </div>
+
+              {whyShift.member && (
+                <div className="kv-box tabular" style={{ marginTop: 10 }}>
+                  <small>Engineer Local Time ({whyShift.member.timezone})</small>
+                  <strong>
+                    {formatDateTime(whyShift.shift.startsAt, whyShift.member.timezone)} –{' '}
+                    {formatTimeOnly(whyShift.shift.endsAt, whyShift.member.timezone)}
+                  </strong>
+                </div>
+              )}
+
+              <div style={{ marginTop: 16 }}>
+                <div style={{ fontSize: 12, fontWeight: 600 }}>Solver Assignment Reason</div>
+                <div className="breakdown-box">
+                  <div>{whyShift.shift.reason}</div>
+                  <div className="breakdown-row">
+                    <span className="muted">Rest Rule</span>
+                    <b>11h minimum between shifts</b>
+                  </div>
+                  <div className="breakdown-row">
+                    <span className="muted">Local Holiday Guard</span>
+                    <b>Checked before assignment</b>
+                  </div>
+                </div>
+              </div>
+
+              {!isLead &&
+                whyShift.member?.id === me.id &&
+                new Date(whyShift.shift.startsAt).getTime() > Date.now() && (
+                  <div style={{ marginTop: 16 }}>
+                    <button
+                      type="button"
+                      className="btn btn-full"
+                      onClick={() => {
+                        setSwapShiftTarget(whyShift.shift);
+                        setSwapRecipientId('');
+                        setSwapPreview(null);
+                        setSwapPreviewError('');
+                      }}
+                    >
+                      Request Swap (Preview Impact)
+                    </button>
+                  </div>
+                )}
+            </div>
+
+            <div style={{ display: 'flex', gap: 8, paddingTop: 14, borderTop: '1px solid #e4e4e7' }}>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                style={{ flex: 1 }}
+                onClick={() => {
+                  setWhyShift(null);
+                  setRoute('swaps');
+                }}
+              >
+                Inspect Swaps
+              </button>
+              <button
+                type="button"
+                className="btn"
+                style={{ flex: 1 }}
+                onClick={() => setWhyShift(null)}
+              >
+                Done
+              </button>
+            </div>
           </div>
-        )}
-      </main>
+        </div>
+      )}
+
+      {/* SLIDE-OVER DRAWER: SWAP DETAILS */}
+      {drawerSwap && (
+        <div className="overlay-backdrop drawer-right" onClick={() => setDrawerSwap(null)}>
+          <div className="drawer-panel" onClick={(e) => e.stopPropagation()}>
+            <div>
+              <div className="drawer-head">
+                <div>
+                  <div className="drawer-eyebrow">Swap Details</div>
+                  <h3 className="drawer-title">
+                    {drawerSwap.fromName} → {drawerSwap.toName}
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => setDrawerSwap(null)}
+                >
+                  Close
+                </button>
+              </div>
+              <div className="breakdown-box tabular" style={{ marginTop: 14 }}>
+                <div className="breakdown-row">
+                  <span className="muted">Shift Start</span>
+                  <b>{formatDateTime(drawerSwap.startsAt, displayZone)}</b>
+                </div>
+                <div className="breakdown-row">
+                  <span className="muted">Shift End</span>
+                  <b>{formatDateTime(drawerSwap.endsAt, displayZone)}</b>
+                </div>
+                <div className="breakdown-row">
+                  <span className="muted">Status</span>
+                  <b>{drawerSwap.status}</b>
+                </div>
+                <div className="breakdown-row">
+                  <span className="muted">Requested</span>
+                  <b>{formatDateTime(drawerSwap.createdAt, displayZone)}</b>
+                </div>
+                {drawerSwap.resolvedAt && <div className="breakdown-row">
+                  <span className="muted">Resolved</span>
+                  <b>{formatDateTime(drawerSwap.resolvedAt, displayZone)}</b>
+                </div>}
+              </div>
+              <p className="muted" style={{ fontSize: 12, marginTop: 12 }}>
+                Ownership updates only after the target engineer accepts, and eligibility (holidays + 11h rest) is re-verified on acceptance.
+              </p>
+            </div>
+            {drawerSwap.status === 'pending' && drawerSwap.toUserId === me.id && (
+              <div style={{ display: 'flex', gap: 8, paddingTop: 14, borderTop: '1px solid #e4e4e7' }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  style={{ flex: 1 }}
+                  disabled={busy}
+                  onClick={() => respondSwap(drawerSwap.id, false)}
+                >
+                  Decline
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ flex: 1 }}
+                  disabled={busy}
+                  onClick={() => respondSwap(drawerSwap.id, true)}
+                >
+                  Accept Swap
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: GENERATE ROTA */}
+      {showGenerateModal && (
+        <div className="overlay-backdrop center-modal" onClick={() => setShowGenerateModal(false)}>
+          <div className="modal-panel" onClick={(e) => e.stopPropagation()}>
+            <div className="drawer-head" style={{ marginBottom: 14 }}>
+              <div>
+                <h3 className="drawer-title">Generate Rota — {formatMonthLabel(month)}</h3>
+                <p className="muted" style={{ fontSize: 11, margin: '2px 0 0' }}>
+                  Executed on Bun + Hono + tRPC API
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => setShowGenerateModal(false)}
+              >
+                ✕
+              </button>
+            </div>
+            <form onSubmit={generateRota}>
+              <label className="field">
+                Coverage Timezone (IANA)
+                <input value={zone} onChange={(e) => setZone(e.target.value)} required />
+              </label>
+              <div className="form-row">
+                <label className="field">
+                  From Hour
+                  <input
+                    type="number"
+                    min="0"
+                    max="23"
+                    value={coverage.startHour}
+                    onChange={(e) =>
+                      setCoverage({ ...coverage, startHour: Number(e.target.value) })
+                    }
+                  />
+                </label>
+                <label className="field">
+                  To Hour
+                  <input
+                    type="number"
+                    min="0"
+                    max="24"
+                    value={coverage.endHour}
+                    onChange={(e) =>
+                      setCoverage({ ...coverage, endHour: Number(e.target.value) })
+                    }
+                  />
+                </label>
+                <label className="field">
+                  Shift Hrs
+                  <input
+                    type="number"
+                    min="1"
+                    max="12"
+                    value={coverage.shiftHours}
+                    onChange={(e) =>
+                      setCoverage({ ...coverage, shiftHours: Number(e.target.value) })
+                    }
+                  />
+                </label>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 12 }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => setShowGenerateModal(false)}
+                >
+                  Cancel
+                </button>
+                <button type="submit" className="btn" disabled={busy || swapsForMonth.length > 0}>
+                  {busy ? 'Generating…' : 'Generate Rota'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: ADD OR EDIT MEMBER */}
+      {showAddMemberModal && (
+        <div className="overlay-backdrop center-modal" onClick={() => setShowAddMemberModal(false)}>
+          <div className="modal-panel" onClick={(e) => e.stopPropagation()}>
+            <div className="drawer-head" style={{ marginBottom: 14 }}>
+              <h3 className="drawer-title">{editingMemberId ? 'Edit Engineer' : 'Add Team Member'}</h3>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => setShowAddMemberModal(false)}
+              >
+                ✕
+              </button>
+            </div>
+            <form onSubmit={saveMember}>
+              <label className="field">
+                Region Preset
+                <select
+                  value=""
+                  onChange={(e) => {
+                    const p = REGION_PRESETS.find((r) => r.timezone === e.target.value);
+                    if (p) setMemberForm({ ...memberForm, timezone: p.timezone, country: p.country });
+                  }}
+                >
+                  <option value="">Select preset or enter manually…</option>
+                  {REGION_PRESETS.map((r) => (
+                    <option key={r.timezone} value={r.timezone}>
+                      {r.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                Full Name
+                <input
+                  required
+                  value={memberForm.name}
+                  onChange={(e) => setMemberForm({ ...memberForm, name: e.target.value })}
+                />
+              </label>
+              <label className="field">
+                Email
+                <input
+                  required
+                  type="email"
+                  value={memberForm.email}
+                  onChange={(e) => setMemberForm({ ...memberForm, email: e.target.value })}
+                />
+              </label>
+              {!editingMemberId && (
+                <label className="field">
+                  Temporary Password (min 12 chars)
+                  <input
+                    required
+                    type="password"
+                    minLength={12}
+                    value={memberForm.password}
+                    onChange={(e) => setMemberForm({ ...memberForm, password: e.target.value })}
+                  />
+                </label>
+              )}
+              <div className="form-row">
+                <label className="field">
+                  IANA Timezone
+                  <input
+                    required
+                    value={memberForm.timezone}
+                    onChange={(e) => setMemberForm({ ...memberForm, timezone: e.target.value })}
+                  />
+                </label>
+                <label className="field">
+                  Country (ISO-2)
+                  <input
+                    required
+                    maxLength={2}
+                    value={memberForm.country}
+                    onChange={(e) => setMemberForm({ ...memberForm, country: e.target.value })}
+                  />
+                </label>
+              </div>
+              <label className="field">
+                Manual Holidays (YYYY-MM-DD, comma-separated)
+                <input
+                  value={memberForm.manualHolidays}
+                  onChange={(e) => setMemberForm({ ...memberForm, manualHolidays: e.target.value })}
+                />
+              </label>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 12 }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => setShowAddMemberModal(false)}
+                >
+                  Cancel
+                </button>
+                <button type="submit" className="btn" disabled={busy}>
+                  {busy ? 'Saving…' : editingMemberId ? 'Save Changes' : 'Save Member'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: EXPORT */}
+      {showExportModal && (
+        <div className="overlay-backdrop center-modal" onClick={() => setShowExportModal(false)}>
+          <div className="modal-panel" onClick={(e) => e.stopPropagation()}>
+            <div className="drawer-head" style={{ marginBottom: 14 }}>
+              <h3 className="drawer-title">Export Rota — {formatMonthLabel(month)}</h3>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => setShowExportModal(false)}
+              >
+                ✕
+              </button>
+            </div>
+            <div style={{ display: 'grid', gap: 8 }}>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                style={{ justifyContent: 'space-between' }}
+                onClick={() => exportRota('csv')}
+              >
+                <span>CSV Spreadsheet</span>
+                <span className="muted">Download .csv</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                style={{ justifyContent: 'space-between' }}
+                onClick={() => exportRota('json')}
+              >
+                <span>JSON Payload</span>
+                <span className="muted">Download .json</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: ENGINEER SWAP IMPACT PREVIEW */}
+      {swapShiftTarget && (
+        <div className="overlay-backdrop center-modal" onClick={() => setSwapShiftTarget(null)}>
+          <div className="modal-panel" onClick={(e) => e.stopPropagation()}>
+            <div className="drawer-head" style={{ marginBottom: 12 }}>
+              <div>
+                <div className="drawer-eyebrow">Dry-Run Impact Gate · swaps.preview</div>
+                <h3 className="drawer-title">Swap Impact Preview</h3>
+              </div>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => setSwapShiftTarget(null)}
+              >
+                ✕
+              </button>
+            </div>
+            <label className="field">
+              Hand over shift to
+              <select
+                value={swapRecipientId}
+                onChange={(e) => previewSwapForShift(swapShiftTarget.id, e.target.value)}
+              >
+                <option value="">Select teammate…</option>
+                {engineers
+                  .filter((eng) => eng.id !== me.id)
+                  .map((eng) => (
+                    <option key={eng.id} value={eng.id}>
+                      {eng.name} ({eng.timezone})
+                    </option>
+                  ))}
+              </select>
+            </label>
+            {swapPreviewError && <div className="notice error">{swapPreviewError}</div>}
+            {swapPreview && (
+              <div style={{ marginTop: 10 }}>
+                <div className="notice success">
+                  Open coverage: {swapPreview.coverage.before} → <b>{swapPreview.coverage.after}</b>
+                </div>
+                <table className="data-table tabular">
+                  <thead>
+                    <tr>
+                      <th>Engineer</th>
+                      <th>Before</th>
+                      <th>After</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {swapPreview.after
+                      .filter((l) => l.memberId === me.id || l.memberId === swapRecipientId)
+                      .map((l) => {
+                        const before = swapPreview.before.find((b) => b.memberId === l.memberId)!;
+                        return (
+                          <tr key={l.memberId}>
+                            <td>{l.name}</td>
+                            <td>{before.weightedLoad.toFixed(1)}</td>
+                            <td>
+                              <b>{l.weightedLoad.toFixed(1)}</b>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 14 }}>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => setSwapShiftTarget(null)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn"
+                disabled={busy || !swapPreview}
+                onClick={submitSwapRequest}
+              >
+                {busy ? 'Sending…' : 'Send Swap Request'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

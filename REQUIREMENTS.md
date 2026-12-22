@@ -12,7 +12,7 @@ Checked against all four pages of the assignment brief. “Verified” means exe
 | Rota logic in API | Verified | Slot generation, eligibility, scoring, and swap preview are server code. |
 | Secure sign-in on web and mobile | Verified locally | Argon2id password hashes, hashed opaque sessions, HttpOnly web cookie, mobile SecureStore, role checks, and origin checks. A public HTTPS smoke check remains. |
 | Dashboard first after web sign-in | Verified | Browser sign-in landed on the planning dashboard. |
-| Add team members and location | Verified | Lead-only web form records name, email, password, country, time zone, and manual holidays. |
+| Add and maintain team members and location | Verified | Lead-only web form adds/edits name, email, country, time zone, and manual holidays. Active status is persisted; disabling a member with future work or pending swaps is blocked. |
 | Choose month and coverage | Verified | Web form accepts month, coverage time zone, daily hours, and slot length. |
 | Generate rota using external holidays | Verified locally | Live 2027 generation fetched/cached Nager.Date and OpenWorkdays data; fresh seed produced 62 slots with none unfilled. |
 | Show rota in viewer and member local time | Verified | Web table shows both; mobile renders shifts and team rota in engineer time zone. |
@@ -30,7 +30,9 @@ Checked against all four pages of the assignment brief. “Verified” means exe
 | ASSUMPTIONS.md and “Not done” | Verified | Root file includes policy decisions, limitations, and missing deliverables. |
 | First 15 minutes continuous full-screen recording | Cannot satisfy retroactively | User confirmed no recording was started before the work. Do not create a substitute claiming it is the first 15 minutes. |
 | Submission email with links and credentials | Pending | Assemble after public deploy/mobile build; user supplies the original email thread. |
-| Normal commit history | Verified locally | Three separate commits already exist; further changes will be a fourth. |
+| Normal commit history | Verified | Six commits are present in the public repository before the current UX corrections. |
+
+The 10-screen prototype comparison, including controls that are only simulated in its HTML, is in [UX_AUDIT.md](UX_AUDIT.md).
 
 ## Current limitations
 
