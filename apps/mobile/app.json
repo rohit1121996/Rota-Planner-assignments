@@ -8,8 +8,19 @@
     "userInterfaceStyle": "light",
     "android": {
       "package": "com.rotaplanner.engineer",
-      "adaptiveIcon": { "backgroundColor": "#173d37" }
+      "adaptiveIcon": {
+        "backgroundColor": "#173d37"
+      }
     },
-    "plugins": ["expo-secure-store"]
+    "ios": { "bundleIdentifier": "com.rotaplanner.engineer" },
+    "plugins": [
+      "expo-secure-store"
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "91445269-0454-4633-8213-812aac8b3bb4"
+      }
+    },
+    "owner": "rohit_11"
   }
 }

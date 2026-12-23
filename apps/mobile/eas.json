@@ -5,6 +5,10 @@
       "distribution": "internal",
       "env": { "EXPO_PUBLIC_API_URL": "https://rota-planner-api.onrender.com" },
       "android": { "buildType": "apk" }
+    },
+    "ios-simulator": {
+      "extends": "preview",
+      "ios": { "simulator": true }
     }
   }
 }
